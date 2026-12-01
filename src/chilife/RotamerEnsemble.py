@@ -417,9 +417,7 @@ class RotamerEnsemble(Ensemble):
             # Draw samples
             self._coords, self.weights, self.internal_coords = self.sample(self._sample_size, off_rotamer=~mask, return_dihedrals=True)
 
-            dihedrals = np.asarray(
-                [self.internal_coords.get_dihedral(1, self.dihedral_atoms) for ts in self.internal_coords.trajectory]
-            )
+            dihedrals = self.internal_coords.get_dihedral(1, self.dihedral_atoms, all_frames=True)
             self._dihedrals = np.rad2deg(dihedrals)
 
         elif not no_lib:

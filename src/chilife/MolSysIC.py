@@ -588,7 +588,7 @@ class MolSysIC:
         return z_matrix
 
     def get_dihedral(
-        self, resi: int, atom_list: ArrayLike, chain: Union[int, str] = None
+        self, resi: int, atom_list: ArrayLike, chain: Union[int, str] = None, all_frames: bool = False
     ):
         """Get the dihedral angle(s) of one or more atom sets at the specified residue. Dihedral angles are returned in
         radians
@@ -601,6 +601,9 @@ class MolSysIC:
             Names or array of names of atoms involved in the dihedral(s)
         chain : int, str
              Chain identifier. required if there is more than one chain in the protein. Default value = None
+        all_frames : bool
+            If True, compute the dihedrals for every frame of the trajectory in one vectorized call and return an
+            array of shape (n_frames, n_dihedrals). Default value = False
 
         Returns
         -------
@@ -608,7 +611,7 @@ class MolSysIC:
             Array of dihedral angles corresponding to the atom sets in atom list.
         """
         if len(atom_list) == 0:
-            return np.array([])
+            return np.empty((len(self.trajectory), 0)) if all_frames else np.array([])
 
         chain = self._check_chain(chain)
 
@@ -625,6 +628,14 @@ class MolSysIC:
             dihedral_idxs.append(list(self.topology.dihedrals_by_resnum[tag]))
 
         dihedral_idxs = np.array(dihedral_idxs).T
+
+        if all_frames:
+            self.coords  # make sure the current frame's cartesian coords reflect any perturbed z-matrix
+            p = self.protein.trajectory.coords[:, self.protein.mask[dihedral_idxs]]
+            n_frames, n_dihe = len(p), dihedral_idxs.shape[1]
+            p = p.transpose(1, 0, 2, 3).reshape(4, -1, 3)
+            return get_dihedrals(*p).reshape(n_frames, n_dihe)
+
         dihedral_values = self.coords[dihedral_idxs]
         dihedrals = get_dihedrals(*dihedral_values)
         return dihedrals[0] if len(dihedrals) == 1 else dihedrals

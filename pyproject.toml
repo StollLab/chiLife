@@ -48,6 +48,12 @@ chilife = ["data/**/*"]
 [tool.setuptools.dynamic]
 version = {attr = "chilife.__version__"}
 
+[tool.pytest.ini_options]
+filterwarnings = [
+    # Tests build single-frame in-memory MDAnalysis Universes directly; chiLife's own loaders already suppress this.
+    "ignore:Reader has no dt information:UserWarning",
+]
+
 [build-system]
 requires = ["setuptools>=77", "matplotlib"]
 build-backend = "setuptools.build_meta"

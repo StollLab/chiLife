@@ -24,6 +24,12 @@ dependencies = [
     "rtoml>=0.9.0",
 ]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -49,6 +55,7 @@ chilife = ["data/**/*"]
 version = {attr = "chilife.__version__"}
 
 [tool.pytest.ini_options]
+addopts = ["-ra", "--strict-markers"]
 filterwarnings = [
     # Tests build single-frame in-memory MDAnalysis Universes directly; chiLife's own loaders already suppress this.
     "ignore:Reader has no dt information:UserWarning",

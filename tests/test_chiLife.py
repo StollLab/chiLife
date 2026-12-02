@@ -107,7 +107,7 @@ def test_get_lj_eps():
     assert np.all(eps_params == ff.get_lj_eps(atom_names))
 
 
-@pytest.mark.parametrize("args, kws, expected", zip(args, kws, ans))
+@pytest.mark.parametrize("args, kws, expected", list(zip(args, kws, ans)))
 def test_distance_distribution(args, kws, expected):
     kws.setdefault("r", r)
     P_ans = expected
@@ -178,7 +178,7 @@ def test_spin_populations():
 #     plt.show()
 
 
-@pytest.mark.parametrize("cutoff, expected", zip([30, 0], sasa_ans))
+@pytest.mark.parametrize("cutoff, expected", list(zip([30, 0], sasa_ans)))
 def test_sas_res(cutoff, expected):
     sasres = chilife.get_sas_res(protein, cutoff)
     assert sasres == expected

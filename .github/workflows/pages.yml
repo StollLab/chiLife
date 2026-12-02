@@ -10,12 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout
-      uses: actions/checkout@v1
+      uses: actions/checkout@v7
     - name: Set up Python 3.12
-      uses: actions/setup-python@v1
+      uses: actions/setup-python@v7
       with:
         python-version: "3.12"
-    - uses: actions/cache@v2
+    - uses: actions/cache@v6
       with:
         path: |
           ~/.cache/pip
@@ -42,7 +42,7 @@ jobs:
            sphinx-build -E -b html ./docs/source ./pages
     - name: Deploy to GH-Pages
       if: always()
-      uses: peaceiris/actions-gh-pages@v3
+      uses: peaceiris/actions-gh-pages@v4
       with:
         github_token: ${{ secrets.GITHUB_TOKEN }}
         publish_dir: ./pages

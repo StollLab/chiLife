@@ -15,14 +15,6 @@ workflow:
       - chiLife/data/*
       - chiLife/*.py
 
-test:3.8:
-  image: python:3.8
-  <<: *test_definition
-
-test:3.9:
-  image: python:3.9
-  <<: *test_definition
-
 test:3.10:
   image: python:3.10
   <<: *test_definition

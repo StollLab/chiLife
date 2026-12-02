@@ -1168,7 +1168,7 @@ class MolSys(MolecularSystemBase):
         icodes = np.array(atom_site_data["pdbx_PDB_ins_code"][:n_atoms])
         icodes[icodes == "?"] = ""
 
-        segs = np.char.array(atom_site_data["label_asym_id"][:n_atoms])
+        segs = np.array(atom_site_data["label_asym_id"][:n_atoms], dtype=str)
 
         raw_eid = atom_site_data["label_entity_id"][:n_atoms]
         parsed_eid = np.array(

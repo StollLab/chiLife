@@ -465,7 +465,7 @@ def create_library(
         )
 
     if dihedrals.shape == (len(dihedrals),):
-        dihedrals.shape = (len(dihedrals), 1)
+        dihedrals = dihedrals.reshape(-1, 1)
 
     if weights is None:
         weights = np.ones(len(dihedrals))

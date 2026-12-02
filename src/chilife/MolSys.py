@@ -33,6 +33,7 @@ masked_properties = (
     "chains",
     "occupancies",
     "bs",
+    "tempfactors",
     "segs",
     "segids",
     "atypes",
@@ -70,6 +71,7 @@ singles = {
     "segid": "segids",
     "charge": "charges",
     "bfactor": "bs",
+    "tempfactor": "bs",
     "qfactor": "occupancies",
     "occupancy": "occupancies",
     "segix": "segixs",
@@ -1692,6 +1694,12 @@ class MolSys(MolecularSystemBase):
                 Segment(weakref.proxy(self), ix) for ix in first_seg_ix
             ]
         return self._segments_list
+
+    @property
+    def tempfactors(self):
+        """Alias of ``bs`` matching the MDAnalysis ``tempfactors`` attribute. A property rather than an attribute set
+        in ``__init__`` so that it also exists on MolSys objects unpickled from older files."""
+        return self.bs
 
     @property
     def molsys(self):

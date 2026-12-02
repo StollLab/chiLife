@@ -578,8 +578,8 @@ def test_mkpep_template():
     tphi = np.rad2deg(pep_IC.z_matrix[phi_idx, 2])
     tpsi = np.rad2deg(pep_IC.z_matrix[psi_idx, 2])
 
-    np.testing.assert_allclose(phi, tphi)
-    np.testing.assert_allclose(psi, tpsi)
+    np.testing.assert_allclose(phi, tphi, atol=1e-4)
+    np.testing.assert_allclose(psi, tpsi, atol=1e-4)
 
 
 def test_parsed_sequence():

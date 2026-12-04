@@ -5,9 +5,12 @@
 </p>
 
 <p align="center">
-   <a href="https://stolllab.github.io/chiLife/">
-      <img src="https://img.shields.io/badge/docs-latest-brightgreen.svg" width="300">
-   </a>
+   <a href="https://pypi.org/project/chilife/"><img src="https://img.shields.io/pypi/v/chilife" alt="PyPI version"></a>
+   <a href="https://pypi.org/project/chilife/"><img src="https://img.shields.io/pypi/pyversions/chilife" alt="Python versions"></a>
+   <a href="https://github.com/StollLab/chiLife/actions/workflows/PR_test.yml"><img src="https://img.shields.io/github/actions/workflow/status/StollLab/chiLife/PR_test.yml?branch=main&label=tests" alt="Tests"></a>
+   <a href="https://stolllab.github.io/chiLife/"><img src="https://img.shields.io/badge/docs-latest-brightgreen" alt="Docs"></a>
+   <a href="https://github.com/StollLab/chiLife/blob/main/LICENSE"><img src="https://img.shields.io/pypi/l/chilife" alt="License"></a>
+   <a href="https://doi.org/10.1371/journal.pcbi.1010834"><img src="https://img.shields.io/badge/DOI-10.1371%2Fjournal.pcbi.1010834-blue" alt="DOI"></a>
 </p>
 
 | **UPDATES**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -28,7 +31,7 @@ predict experimental observables. Currently, it is focused primarily on site-dir
 chiLife is to provide a simple, flexible and interoperable Python interface to protein side chain ensemble modeling,
 allowing for rapid development of custom analysis and modeling pipelines. This is facilitated by the use of
 `RotamerEnsemble`
-and  `SpinLabel` objects with standard interfaces for all supported side chain types, side chain modeling methods and
+and `SpinLabel` objects with standard interfaces for all supported side chain types, side chain modeling methods and
 protein modeling methods. Flexibility is achieved by allowing users to create and use custom `RotamerEnsemble` and
 `SpinLabel` objects as well as custom side chain modeling methods. Interoperability sought by interactions with other
 Python-based molecular modeling packages. This enables the use of experimental data, like double electron-electron
@@ -97,8 +100,8 @@ plt.show()
 
 ![MBP L20R1 S238R1](https://github.com/StollLab/chiLife/raw/main/img/L20R1_S238R1_Pr.png)
 
-The side chain ensembles can then be saved using a simple `save` function that accepts an arbitrary number of `
-RotamerEnsemble`, `SpinLabel`, `MDAnalyisis.Universe` and `MDAnalyiss.AtomGroup` objects. Because
+The side chain ensembles can then be saved using a simple `save` function that accepts an arbitrary number of
+`RotamerEnsemble`, `SpinLabel`, `MDAnalysis.Universe` and `MDAnalysis.AtomGroup` objects. Because
 `RotamerEnsemble`/`SpinLabel` objects do not mutate the underlying protein, they are saved as separate multi-state
 objects and can be visualized with applications like PyMOL. If you do wish to permanently alter the underlying protein
 structure, you can use the [`mutate`](#mutating-protein-structures) function described below.
@@ -124,7 +127,7 @@ MBP = xl.fetch('1omp')
 # Create a SpinLabel object using the MTSSLWizard 'Accessible Volume' Approach
 SL1 = xl.SpinLabel.from_wizard('R1M', site=20, chain='A', protein=MBP)
 
-# Create a SpinLabel object by sampling off-rotamer dihedral conformations using the rotamer library as a prior 
+# Create a SpinLabel object by sampling off-rotamer dihedral conformations using the rotamer library as a prior
 SL2 = xl.SpinLabel('R1M', site=238, chain='A', sample=2000, protein=MBP)
 
 # Create a SpinLabel object from a ProEPR.repack trajectory
@@ -181,8 +184,8 @@ SL2 = xl.SpinLabel('R1M', 238, protein=MBP)
 L284V = xl.RotamerEnsemble('VAL', 284, protein=MBP)
 ```
 
-Mutating adjacent sites is best done with the `repack` function to avoid clashes between `SpinLabels`/
-`RotamerEnsembles`.
+Mutating adjacent sites is best done with the `repack` function to avoid clashes between
+`SpinLabels`/`RotamerEnsembles`.
 This returns a trajectory which can be used to pick the last or lowest-energy frame as the mutated protein.
 
 ```python

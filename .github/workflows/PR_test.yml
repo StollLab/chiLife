@@ -1,5 +1,8 @@
-name: Test on PR activity
+name: Tests
 on:
+  push:
+    branches:
+      - main
   pull_request:
     branches:
       - "**"

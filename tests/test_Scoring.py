@@ -57,7 +57,7 @@ lj_ans = [
 lj_rot_idx = [0, 5, 5]
 
 
-@pytest.mark.parametrize(("func", "ans", "rot_idx"), zip(lj_funcs, lj_ans, lj_rot_idx))
+@pytest.mark.parametrize(("func", "ans", "rot_idx"), list(zip(lj_funcs, lj_ans, lj_rot_idx)))
 def test_lj(func, ans, rot_idx):
     f = chilife.ljEnergyFunc(func)
     RL = chilife.RotamerEnsemble("TRP", 28, protein, energy_func=f, eval_clash=True)

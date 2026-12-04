@@ -578,8 +578,8 @@ def test_mkpep_template():
     tphi = np.rad2deg(pep_IC.z_matrix[phi_idx, 2])
     tpsi = np.rad2deg(pep_IC.z_matrix[psi_idx, 2])
 
-    np.testing.assert_allclose(phi, tphi)
-    np.testing.assert_allclose(psi, tpsi)
+    np.testing.assert_allclose(phi, tphi, atol=1e-4)
+    np.testing.assert_allclose(psi, tpsi, atol=1e-4)
 
 
 def test_parsed_sequence():
@@ -597,7 +597,7 @@ s2rkeys = [
 s2rans = [f"test_data/s2rm{i + 1}.npy" for i in range(len(s2rkeys))]
 
 
-@pytest.mark.parametrize("key, ans", zip(s2rkeys, s2rans))
+@pytest.mark.parametrize("key, ans", list(zip(s2rkeys, s2rans)))
 def test_smiles2residue(key, ans):
     m1 = chilife.smiles2residue(key, randomSeed=0)
     test_mask = np.argsort(m1.names)

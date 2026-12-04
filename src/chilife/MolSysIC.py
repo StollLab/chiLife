@@ -452,7 +452,7 @@ class MolSysIC:
                 dtype=int,
             )
 
-            self._nonbonded.shape = (-1, 2)
+            self._nonbonded = self._nonbonded.reshape(-1, 2)
 
         return self._nonbonded
 

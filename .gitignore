@@ -11,3 +11,7 @@ examples/**/*_rotlib.npz
 docs/build
 docs/make.bat
 docs/Makefile
+
+# MDAnalysis trajectory offset caches
+*_offsets.npz
+*_offsets.lock

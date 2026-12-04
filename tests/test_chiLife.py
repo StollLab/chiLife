@@ -8,8 +8,6 @@ import MDAnalysis as mda
 import chilife
 from chilife.chilife import pair_dd
 import matplotlib.pyplot as plt
-import matplotlib as mpl
-from pathlib import Path
 
 labels = ["R1M", "R7M", "V1M", "M1M", "I1M"]
 atom_names = ["C", "H", "N", "O", "S", "SE", "Br"]
@@ -107,7 +105,7 @@ def test_get_lj_eps():
     assert np.all(eps_params == ff.get_lj_eps(atom_names))
 
 
-@pytest.mark.parametrize("args, kws, expected", zip(args, kws, ans))
+@pytest.mark.parametrize("args, kws, expected", list(zip(args, kws, ans)))
 def test_distance_distribution(args, kws, expected):
     kws.setdefault("r", r)
     P_ans = expected
@@ -178,7 +176,7 @@ def test_spin_populations():
 #     plt.show()
 
 
-@pytest.mark.parametrize("cutoff, expected", zip([30, 0], sasa_ans))
+@pytest.mark.parametrize("cutoff, expected", list(zip([30, 0], sasa_ans)))
 def test_sas_res(cutoff, expected):
     sasres = chilife.get_sas_res(protein, cutoff)
     assert sasres == expected
@@ -486,16 +484,9 @@ def test_create_library_diff():
 
 
 def test_chilife_mplstyle():
-    mlp_stylelib_path = Path(mpl.get_configdir()) / "stylelib"
-
-    style_files = list(Path("../src/chilife/data/mplstyles/").glob("*.mplstyle"))
-    assert len(style_files) > 0
-    for style_file in style_files:
-        test_file = mlp_stylelib_path / style_file.name
-        print(test_file)
-        assert test_file.exists()
-
-    plt.style.use("chiLife")
+    # The style ships inside the package and is loaded by its dotted name.
+    with plt.style.context("chilife.chiLife"):
+        assert plt.rcParams["patch.linewidth"] == 0.5
 
 
 def test_repack_with_custom_rotlib():

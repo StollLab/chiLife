@@ -58,7 +58,7 @@ class IntrinsicLabel:
         sa_mask = np.isin(self.atom_names, self.spin_atoms,)
 
         self.spin_idx = np.argwhere(sa_mask)
-        self.spin_idx.shape = -1
+        self.spin_idx = self.spin_idx.reshape(-1)
 
         self.atoms = [FreeAtom(atom.name, atom.type, idx, atom.resname, atom.resnum, atom.position)
                       for idx, atom in enumerate(self._selection.atoms)]

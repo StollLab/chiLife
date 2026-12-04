@@ -44,7 +44,7 @@ and their bifunctional analogs.
    Additional rotamer libraries can be made by the user, provided by colleagues/collaborators, or found in the
    curated chiLife_rotlibs_ GitHub repo.
 
-.. _chiLife_rotlibs: https://github.com/mtessmer/chiLife_rotlibs
+.. _chiLife_rotlibs: https://github.com/StollLab/chiLife_rotlibs
 
 How do I create my own rotamer libraries?
 -----------------------------------------

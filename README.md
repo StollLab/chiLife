@@ -1,6 +1,6 @@
 <p align="center">
    <a href="https://stolllab.github.io/chiLife/">
-      <img src="https://github.com/StollLab/chiLife/raw/main/img/chiLife_logo.png" width="300">
+      <img src="https://github.com/StollLab/chiLife/raw/main/img/chiLife_logo.svg" width="300" alt="chiLife">
    </a>
 </p>
 

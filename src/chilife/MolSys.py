@@ -1701,6 +1701,10 @@ class MolSys(MolecularSystemBase):
         in ``__init__`` so that it also exists on MolSys objects unpickled from older files."""
         return self.bs
 
+    @tempfactors.setter
+    def tempfactors(self, value):
+        self.bs = value
+
     @property
     def molsys(self):
         return self

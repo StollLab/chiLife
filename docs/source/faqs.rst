@@ -143,3 +143,15 @@ You can realign rotamer ensembles with the protein using the pymol align command
 not work at all for the density objects. In general it is preferable to use pre-aligned structures or perform the
 alignment with python before spin labeling. Examples of aligning sturcures with MDAnalysis can be found in the
 `MDAnalysis documentation <https://docs.mdanalysis.org/stable/documentation_pages/analysis/align.html>`_.
+
+How do I make my plots look like the ones in the chiLife examples?
+------------------------------------------------------------------
+chiLife ships with a matplotlib style sheet, which the example notebooks use. Load it with:
+
+.. code-block:: python
+
+    import matplotlib.pyplot as plt
+    plt.style.use('chilife.chiLife')
+
+.. note::
+   Before version 1.3.0, the style was available as ``'chiLife'``. Use ``'chilife.chiLife'`` now.

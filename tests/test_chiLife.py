@@ -8,8 +8,6 @@ import MDAnalysis as mda
 import chilife
 from chilife.chilife import pair_dd
 import matplotlib.pyplot as plt
-import matplotlib as mpl
-from pathlib import Path
 
 labels = ["R1M", "R7M", "V1M", "M1M", "I1M"]
 atom_names = ["C", "H", "N", "O", "S", "SE", "Br"]
@@ -486,16 +484,9 @@ def test_create_library_diff():
 
 
 def test_chilife_mplstyle():
-    mlp_stylelib_path = Path(mpl.get_configdir()) / "stylelib"
-
-    style_files = list(Path("../src/chilife/data/mplstyles/").glob("*.mplstyle"))
-    assert len(style_files) > 0
-    for style_file in style_files:
-        test_file = mlp_stylelib_path / style_file.name
-        print(test_file)
-        assert test_file.exists()
-
-    plt.style.use("chiLife")
+    # The style ships inside the package and is loaded by its dotted name.
+    with plt.style.context("chilife.chiLife"):
+        assert plt.rcParams["patch.linewidth"] == 0.5
 
 
 def test_repack_with_custom_rotlib():

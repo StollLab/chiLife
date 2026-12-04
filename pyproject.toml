@@ -14,7 +14,7 @@ requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.23.0",
     "scipy>=1.8.0",
-    "matplotlib>=3.5.0",
+    "matplotlib>=3.7.0",
     "numba>=0.56.2",
     "mdanalysis>=2.2.0",
     "tqdm>=4.45.0",
@@ -49,7 +49,7 @@ openmm = ["openmm>=8.1.1"]
 script-files = ["scripts/update_rotlib.py", "scripts/oldProteinIC.py"]
 
 [tool.setuptools.package-data]
-chilife = ["data/**/*"]
+chilife = ["data/**/*", "*.mplstyle"]
 
 [tool.setuptools.dynamic]
 version = {attr = "chilife.__version__"}
@@ -62,5 +62,5 @@ filterwarnings = [
 ]
 
 [build-system]
-requires = ["setuptools>=77", "matplotlib"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"

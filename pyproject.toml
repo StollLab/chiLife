@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "chilife"
 description = "A package for modeling non-canonical amino acid side chain ensembles."
@@ -37,13 +41,15 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 
-[project.urls]
-homepage = "https://github.com/StollLab/chiLife"
-documentation = "https://stolllab.github.io/chiLife/"
-
 [project.optional-dependencies]
 smiles2residue = ["rdkit>=2023.9.6"]
 openmm = ["openmm>=8.1.1"]
+
+[project.urls]
+Homepage = "https://github.com/StollLab/chiLife"
+Documentation = "https://stolllab.github.io/chiLife/"
+Repository = "https://github.com/StollLab/chiLife"
+Issues = "https://github.com/StollLab/chiLife/issues"
 
 [tool.setuptools]
 script-files = ["scripts/update_rotlib.py", "scripts/oldProteinIC.py"]
@@ -60,7 +66,3 @@ filterwarnings = [
     # Tests build single-frame in-memory MDAnalysis Universes directly; chiLife's own loaders already suppress this.
     "ignore:Reader has no dt information:UserWarning",
 ]
-
-[build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"

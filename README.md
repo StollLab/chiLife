@@ -43,14 +43,17 @@ Stable distributions of chiLife can be installed using `pip`.
 pip install chiLife
 ```
 
-Alternatively, the development version can be installed by downloading and unpacking the GitHub repository, or using
-`git clone` followed by a standard Python setuptools installation.
+The development version can be installed by downloading and unpacking the GitHub repository or using `git clone`,
+followed by an editable installation with `--group dev` (requires pip ≥ 25.1). This installs additional dependencies,
+such as `pytest`, that are needed for testing. The test suite can then be run with `pytest`.
 
 ```bash
 git clone https://github.com/StollLab/chiLife.git
 cd chiLife
-pip install -e .   # Install as editable and update using `git pull origin main`
-```  
+python -m pip install --upgrade pip
+pip install -e . --group dev  # Install as editable and update using `git pull origin main`
+pytest                        # Run the test suite
+```
 
 ***
 

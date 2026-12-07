@@ -210,6 +210,42 @@ def get_dihedral_defs(graph):
     return np.array(dihedrals, dtype=int)
 
 
+def get_non_bonded_pairs(graph: ig.Graph, n_atoms: int, exclude_nb_interactions: int = 3) -> Set[Tuple[int, int]]:
+    """
+    Get all atom pairs to include in non-bonded (clash) evaluation, i.e. every pair except the 1-2 through
+    1-``exclude_nb_interactions`` pairs.
+
+    A 1-n pair is separated by n - 1 bonds along the shortest path through the bond graph. The distance between
+    1-2 (bonded) and 1-3 (angle) pairs is set by bond lengths and angles, not dihedrals, so these pairs would register
+    as permanent clashes and are excluded by default. 1-4 distances depend on the dihedral between them and are kept.
+
+    Parameters
+    ----------
+    graph : igraph.Graph
+        A graph of the molecular topology.
+    n_atoms : int
+        Total number of atoms. Atoms with indices beyond the vertices of ``graph`` are treated as unbonded.
+    exclude_nb_interactions : int
+        Exclude 1-n pairs for all ``n <= exclude_nb_interactions``.
+
+    Returns
+    -------
+    non_bonded : Set[Tuple[int, int]]
+        Set of ``(i, j)`` atom index pairs with ``i < j``.
+    """
+    all_pairs = set(combinations(range(n_atoms), 2))
+
+    max_bonds_apart = exclude_nb_interactions - 1
+    if max_bonds_apart < 1:  # nothing to exclude, and igraph requires order >= mindist
+        return all_pairs
+
+    # For each atom, all atoms 1 to max_bonds_apart bonds away
+    neighborhoods = graph.neighborhood(order=max_bonds_apart, mindist=1)
+    excluded = {(i, j) for i, near in enumerate(neighborhoods) for j in near if i < j}
+
+    return all_pairs - excluded
+
+
 def get_min_topol(
     lines: List[List[str]], forced_bonds: set = None
 ) -> Set[Tuple[int, int]]:

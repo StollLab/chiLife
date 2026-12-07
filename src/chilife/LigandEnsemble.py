@@ -19,6 +19,7 @@ from .ligand_utils import assign_atom_names, remap_sdf
 from .alignment_methods import ligand_alignment_methods, linear_alignment
 from .MolSys import MolSys, MolecularSystemBase
 from .MolSysIC import MolSysIC
+from .Topology import get_non_bonded_pairs
 from .base_classes import Ensemble
 from .math_utils import simple_cycle_vertices
 
@@ -1067,17 +1068,7 @@ class LigandEnsemble(Ensemble):
         have 1-n non-bonded interactions where ``n=self._exclude_nb_interactions`` . By default, 1-3 interactions are
         excluded"""
         if not hasattr(self, "_non_bonded"):
-            pairs = {
-                v.index: [
-                    path
-                    for path in self._graph.get_all_shortest_paths(v)
-                    if len(path) <= (self._exclude_nb_interactions)
-                ]
-                for v in self._graph.vs
-            }
-            pairs = {(a, c) for a in pairs for b in pairs[a] for c in b if a < c}
-            all_pairs = set(combinations(range(len(self.atom_names)), 2))
-            self._non_bonded = all_pairs - pairs
+            self._non_bonded = get_non_bonded_pairs(self._graph, len(self.atom_names), self._exclude_nb_interactions)
 
         return sorted(list(self._non_bonded))
 

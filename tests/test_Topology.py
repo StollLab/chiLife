@@ -23,6 +23,32 @@ mbp = MDAnalysis.Universe("test_data/2klf.pdb", in_memory=True)
 ubqu = MDAnalysis.Universe('test_data/1ubq.pdb')
 
 
+def _reference_non_bonded(graph, n_atoms, exclude_nb_interactions):
+    """Original all-shortest-paths implementation of RotamerEnsemble.non_bonded"""
+    pairs = {v.index: [path for path in graph.get_all_shortest_paths(v)
+                       if len(path) <= exclude_nb_interactions] for v in graph.vs}
+    pairs = {(a, c) for a in pairs for b in pairs[a] for c in b if a < c}
+    return set(combinations(range(n_atoms), 2)) - pairs
+
+
+@pytest.mark.parametrize('exclude', [0, 1, 2, 3, 4, 5])
+def test_get_non_bonded_pairs_matches_reference(exclude):
+    sel = ubqu.select_atoms('resid 1-15')
+    bonds = xl.guess_bonds(sel.positions, sel.types)
+    graph = ig.Graph(edges=bonds)
+    n_atoms = len(sel) + 2  # trailing atoms absent from the graph are treated as unbonded
+
+    ans = _reference_non_bonded(graph, n_atoms, exclude)
+    assert get_non_bonded_pairs(graph, n_atoms, exclude) == ans
+
+
+@pytest.mark.parametrize('label', ['R1M', 'TRP', 'ALA', 'GLY'])
+def test_ensemble_non_bonded_default_excludes_1_3(label):
+    RE = xl.RotamerEnsemble(label)
+    ans = _reference_non_bonded(RE._graph, len(RE.atom_names), 3)
+    assert set(RE.non_bonded) == ans
+
+
 def test_guess_bonds():
     bonds = xl.guess_bonds(mbp.atoms.positions, mbp.atoms.types)
     dist = np.linalg.norm(mbp.atoms.positions[bonds[:, 0]] - mbp.atoms.positions[bonds[:, 1]], axis=1)

@@ -18,6 +18,7 @@ import chilife.scoring as scoring
 
 from chilife.protein_utils import make_mda_uni
 from .MolSysIC import MolSysIC
+from .Topology import get_non_bonded_pairs
 from .base_classes import Ensemble
 
 class dRotamerEnsemble(Ensemble):
@@ -323,11 +324,7 @@ class dRotamerEnsemble(Ensemble):
         sampling the dihedral space"""
 
         if not hasattr(self, "_non_bonded"):
-            pairs = {v.index: [path for path in self._graph.get_all_shortest_paths(v) if
-                           len(path) <= (self._exclude_nb_interactions)] for v in self._graph.vs}
-            pairs = {(a, c) for a in pairs for b in pairs[a] for c in b if a < c}
-            all_pairs = set(combinations(range(len(self.atom_names)), 2))
-            self._non_bonded = all_pairs - pairs
+            self._non_bonded = get_non_bonded_pairs(self._graph, len(self.atom_names), self._exclude_nb_interactions)
 
         return sorted(list(self._non_bonded))
 

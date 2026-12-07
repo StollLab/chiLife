@@ -1250,8 +1250,8 @@ def write_frame(pdb_file: TextIO, atoms, frame=None, coords=None):
             "occupancies", np.ones(len(atoms.universe.atoms))
         )
 
-    if not hasattr(atoms.universe, "bfactors"):
-        atoms.universe.add_TopologyAttr("bfactors", np.ones(len(atoms.universe.atoms)))
+    if not hasattr(atoms.universe, "tempfactors"):
+        atoms.universe.add_TopologyAttr("tempfactors", np.ones(len(atoms.universe.atoms)))
 
     [
         pdb_file.write(
@@ -1263,7 +1263,7 @@ def write_frame(pdb_file: TextIO, atoms, frame=None, coords=None):
                 atom.resnum,
                 *coord,
                 atom.occupancy,
-                atom.bfactor,
+                atom.tempfactor,
                 atom.type,
             )
         )
@@ -1468,7 +1468,7 @@ def write_atoms(
     for atom, coord in zip(atoms, coords):
         file.write(
             f"ATOM  {atom.index + 1:5d} {atom.name:^4s} {atom.resname:3s} {'A':1s}{atom.resnum:4d}    "
-            f"{coord[0]:8.3f}{coord[1]:8.3f}{coord[2]:8.3f}{atom.occupancy:6.2f}{atom.bfactor:6.2f}          {atom.type:>2s}  \n"
+            f"{coord[0]:8.3f}{coord[1]:8.3f}{coord[2]:8.3f}{atom.occupancy:6.2f}{atom.tempfactor:6.2f}          {atom.type:>2s}  \n"
         )
 
 

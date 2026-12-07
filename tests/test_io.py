@@ -75,7 +75,7 @@ IDs = ["1anf", "1omp.pdb", "3tu3"]
 fNames = ["1anf.pdb", "1omp.pdb", "3tu3.pdb"]
 
 
-@pytest.mark.parametrize("pdbid, names", zip(IDs, fNames))
+@pytest.mark.parametrize("pdbid, names", list(zip(IDs, fNames)))
 def test_fetch2(pdbid, names):
     xl.fetch(pdbid, save=True)
     with open(f"test_data/m{names}", "r") as f:

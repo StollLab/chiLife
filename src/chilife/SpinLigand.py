@@ -35,5 +35,4 @@ class SpinLigand(LigandEnsemble, FreeRadical):
 
         self.spin_atoms = self.atom_names[spin_atoms].copy()
         self.spin_weights = spin_weights
-        self.spin_idx = spin_atoms
-        self.spin_idx.shape = -1
+        self.spin_idx = spin_atoms.reshape(-1)

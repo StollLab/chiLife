@@ -5,7 +5,18 @@ import pytest
 import MDAnalysis
 import chilife as xl
 from chilife.Topology import *
-from MDAnalysis.topology.guessers import guess_angles, guess_dihedrals
+
+try:  # MDAnalysis >= 2.8
+    from MDAnalysis.guesser import DefaultGuesser
+
+    def guess_angles(bonds):
+        return DefaultGuesser(None).guess_angles(bonds)
+
+    def guess_dihedrals(angles):
+        return DefaultGuesser(None).guess_dihedrals(angles)
+
+except ImportError:  # older MDAnalysis
+    from MDAnalysis.topology.guessers import guess_angles, guess_dihedrals
 
 ubq = xl.MolSys.from_pdb('test_data/1ubq.pdb', sort_atoms=True)
 mbp = MDAnalysis.Universe("test_data/2klf.pdb", in_memory=True)

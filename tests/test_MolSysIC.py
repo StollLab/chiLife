@@ -127,7 +127,7 @@ def test_set_dihedral2():
     print("DSF")
 
 
-@pytest.mark.parametrize(["inp", "ans"], zip(gd_kwargs, gd_ans))
+@pytest.mark.parametrize(["inp", "ans"], list(zip(gd_kwargs, gd_ans)))
 def test_get_dihedral(inp, ans):
     ubqIC = xl.MolSysIC.from_atoms(ubq)
     dihedral = ubqIC.get_dihedral(**inp)

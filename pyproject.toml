@@ -1,47 +1,71 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "chilife"
-description = 'A package for modeling non-canonical amino acid side chain ensembles.'
-readme = 'README.md'
-license= {name = 'GNU GPLv3', file = 'LICENSE'}
-authors=[{name = 'Maxx Tessmer', email='mhtessmer@gmail.com'},
-         {name = 'Stefan Stoll', email='stst@uw.edu'}]
-keywords=['Spin-label', 'EPR', 'DEER', 'PELDOR', 'Side-chain']
+description = "A package for modeling non-canonical amino acid side chain ensembles."
+readme = "README.md"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [
+    {name = "Maxx Tessmer", email = "mhtessmer@gmail.com"},
+    {name = "Stefan Stoll", email = "stst@uw.edu"},
+]
+keywords = ["Spin-label", "EPR", "DEER", "PELDOR", "Side-chain"]
 dynamic = ["version"]
-requires-python = ">= 3.8,<3.14"
-dependencies = ['numpy>=1.23.0',
-                'scipy>=1.6.3',
-                'matplotlib>=3.3.4',
-                'numba>=0.55.0',
-                'mdanalysis>=2.0.0',
-                'tqdm>=4.45.0',
-                'pytest>=6.2.2',
-                'memoization>=0.3.1',
-                'igraph>=0.10.3',
-                'rtoml>=0.9.0']
-
-classifiers=['License :: OSI Approved :: GNU General Public License v3 (GPLv3)',
-             'Programming Language :: Python :: 3.8',
-             'Programming Language :: Python :: 3.9',
-             'Programming Language :: Python :: 3.10',
-             'Programming Language :: Python :: 3.11',
-             'Programming Language :: Python :: 3.12']
-
-[project.urls]
-homepage = 'https://github.com/StollLab/chiLife'
-documentation = "https://stolllab.github.io/chiLife/"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.23.0",
+    "scipy>=1.8.0",
+    "matplotlib>=3.7.0",
+    "numba>=0.56.2",
+    "mdanalysis>=2.2.0",
+    "tqdm>=4.45.0",
+    "memoization>=0.3.1",
+    "igraph>=0.10.3",
+    "rtoml>=0.9.0",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
 
 [project.optional-dependencies]
 smiles2residue = ["rdkit>=2023.9.6"]
+openmm = ["openmm>=8.1.1"]
+
+[project.urls]
+Homepage = "https://github.com/StollLab/chiLife"
+Documentation = "https://stolllab.github.io/chiLife/"
+Repository = "https://github.com/StollLab/chiLife"
+Issues = "https://github.com/StollLab/chiLife/issues"
+
+[dependency-groups]
+dev = ["pytest>=6.2.2", "rdkit>=2023.9.6"]
 
 [tool.setuptools]
-script-files = ['scripts/update_rotlib.py', 'scripts/oldProteinIC.py']
+script-files = ["scripts/update_rotlib.py", "scripts/oldProteinIC.py"]
 
 [tool.setuptools.package-data]
-chilife = ['data/*', 'data/*/*', 'data/*/*/*']
+chilife = ["data/**/*", "*.mplstyle"]
 
 [tool.setuptools.dynamic]
 version = {attr = "chilife.__version__"}
 
-[build-system]
-requires = ["setuptools", "matplotlib", "wheel"]
-build-backend = "setuptools.build_meta"
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+filterwarnings = [
+    # Tests build single-frame in-memory MDAnalysis Universes directly; chiLife's own loaders already suppress this.
+    "ignore:Reader has no dt information:UserWarning",
+]

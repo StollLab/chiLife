@@ -33,6 +33,7 @@ masked_properties = (
     "chains",
     "occupancies",
     "bs",
+    "tempfactors",
     "segs",
     "segids",
     "atypes",
@@ -70,6 +71,7 @@ singles = {
     "segid": "segids",
     "charge": "charges",
     "bfactor": "bs",
+    "tempfactor": "bs",
     "qfactor": "occupancies",
     "occupancy": "occupancies",
     "segix": "segixs",
@@ -1168,7 +1170,7 @@ class MolSys(MolecularSystemBase):
         icodes = np.array(atom_site_data["pdbx_PDB_ins_code"][:n_atoms])
         icodes[icodes == "?"] = ""
 
-        segs = np.char.array(atom_site_data["label_asym_id"][:n_atoms])
+        segs = np.array(atom_site_data["label_asym_id"][:n_atoms], dtype=str)
 
         raw_eid = atom_site_data["label_entity_id"][:n_atoms]
         parsed_eid = np.array(
@@ -1692,6 +1694,16 @@ class MolSys(MolecularSystemBase):
                 Segment(weakref.proxy(self), ix) for ix in first_seg_ix
             ]
         return self._segments_list
+
+    @property
+    def tempfactors(self):
+        """Alias of ``bs`` matching the MDAnalysis ``tempfactors`` attribute. A property rather than an attribute set
+        in ``__init__`` so that it also exists on MolSys objects unpickled from older files."""
+        return self.bs
+
+    @tempfactors.setter
+    def tempfactors(self, value):
+        self.bs = value
 
     @property
     def molsys(self):

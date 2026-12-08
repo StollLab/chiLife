@@ -698,6 +698,18 @@ def test_trim_after_rotamers_replaced():
     assert len(SL) == 10
 
 
+def test_moving_to_site_clears_external_energies():
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    log_z = SL.log_partition
+
+    # Clash energies of the previous placement do not apply once the rotamers are moved
+    SL.set_site(28)
+    assert 'clash' not in SL.energies
+    assert SL.partition is None
+    SL.evaluate()
+    np.testing.assert_allclose(SL.log_partition, log_z, rtol=1e-4)
+
+
 def test_assigned_prior_weights_become_free_label():
     SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
     assert SL.partition is not None
@@ -784,7 +796,6 @@ def test_shallow_copy_does_not_share_energies():
     log_z, weights, energies = SL.log_partition, SL.weights.copy(), SL.energies
 
     SL2 = copy.copy(SL)
-    SL2._clear_energy('clash')
     SL2._set_energy('minimization', np.linspace(0, 1, len(SL)), chilife.base_classes.MIXED)
 
     assert SL.energies.keys() == energies.keys()
@@ -794,8 +805,9 @@ def test_shallow_copy_does_not_share_energies():
 
 def test_trim_under_mixed_term_leaves_partition_undefined():
     SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
-    SL._clear_energy('clash')
+    # A mixed term replaces the clash term
     SL._set_energy('minimization', np.linspace(0, 10, len(SL)), chilife.base_classes.MIXED)
+    assert set(SL.energies) == {'minimization'}
     SL.trim_rotamers(keep_idx=np.arange(10))
 
     # The trimmed rotamers have no known external energy, so evaluating does not give a partition function

@@ -3,10 +3,13 @@ import warnings
 import numpy as np
 from scipy.special import logsumexp
 
+from .globals import GAS_CONST
+
 # Kinds of energy terms. Internal terms describe the label without its environment, external terms its interactions
 # with the environment. Mixed terms contain both and cannot be separated, so no partition function can be computed
 # while one is present.
 INTERNAL, EXTERNAL, MIXED = 'internal', 'external', 'mixed'
+_ENVIRONMENT = (EXTERNAL, MIXED)
 
 
 def _read_only(array):
@@ -33,13 +36,11 @@ class Ensemble(ABC):
         if weights is None and '_prior_weights' not in state and 'RE1' in state:
             # Bifunctional ensembles kept their weights in their subunits
             weights = state['RE1'].weights
-        if weights is not None:
-            state.update(_prior_weights=np.array(weights, dtype=float).reshape(-1), _energies={},
-                         _trimmed_prior=np.empty(0), _trimmed_internal=np.empty(0),
-                         _trimmed_external=np.empty(0))
-        for name in ('partition', 'log_partition', 'rot_clash_energy', '_premin_weights'):
-            state.pop(name, None)
+        state.pop('partition', None)
+        state.pop('rot_clash_energy', None)
         self.__dict__.update(state)
+        if weights is not None:
+            self.prior_weights = weights
 
     @property
     def prior_weights(self):
@@ -128,9 +129,26 @@ class Ensemble(ABC):
 
     @property
     def _rt(self):
-        from .scoring import GAS_CONST  # scoring imports this module
-
         return GAS_CONST * self.temp
+
+    def evaluate(self):
+        """Evaluate the interactions of the rotamers with their environment using ``energy_func`` and set them as the
+        ``'clash'`` energy term, which determines ``log_partition``.
+
+        The term replaces any earlier term involving the environment, e.g. from an earlier evaluation or
+        :meth:`RotamerEnsemble.minimize`, so evaluating again, e.g. after the protein has moved, does not count
+        external energies twice. Low-weight rotamers are then trimmed if the ensemble was created with ``trim=True``.
+        """
+        self._set_energy('clash', self.energy_func(self), EXTERNAL)
+        if self._do_trim:
+            self.trim_rotamers()
+
+    def _trim_keep_idx(self):
+        """Indices of the most populated rotamers that together hold at least ``1 - trim_tol`` of the population."""
+        weights = self.weights
+        order = np.argsort(weights)[::-1]
+        cumulative_weights = np.cumsum(weights[order])
+        return order[:max(1, np.count_nonzero(cumulative_weights < 1 - self.trim_tol))]
 
     def _energy_sum(self, kinds=(INTERNAL, EXTERNAL, MIXED)):
         """Sum of the energy terms of the given kinds for each rotamer."""
@@ -148,6 +166,9 @@ class Ensemble(ABC):
 
     def _set_energy(self, name, values, kind):
         """Set the energy term ``name`` of the given kind, replacing any previous value.
+
+        A term involving the environment (external or mixed) also replaces any other such term: all interactions with
+        the environment come from a single evaluation, so they are never counted twice.
 
         Parameters
         ----------
@@ -167,7 +188,9 @@ class Ensemble(ABC):
         # The dict is replaced rather than changed in place: shallow copies of the ensemble, e.g. from copy.copy,
         # share it, and must not change each other's weights.
         previous = self._energies
-        self._energies = {**previous, name: (kind, values)}
+        if kind in _ENVIRONMENT:
+            self._energies = {n: term for n, term in previous.items() if term[0] not in _ENVIRONMENT}
+        self._energies = {**self._energies, name: (kind, values)}
         if len(values) > 0 and np.all(np.isneginf(self._log_weights())):
             self._energies = previous
             raise ValueError(
@@ -176,10 +199,10 @@ class Ensemble(ABC):
             )
         self._weights_changed()
 
-    def _clear_energy(self, *names):
-        """Remove the energy terms ``names`` that are present."""
+    def _clear_external(self):
+        """Remove the energy terms involving the environment (external and mixed), e.g. after the rotamers moved."""
         # Replaced rather than changed in place, as in _set_energy
-        self._energies = {name: term for name, term in self._energies.items() if name not in names}
+        self._energies = {name: term for name, term in self._energies.items() if term[0] not in _ENVIRONMENT}
         self._weights_changed()
 
     def _trim_weights(self, keep_idx):

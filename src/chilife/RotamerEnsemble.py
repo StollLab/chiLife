@@ -24,7 +24,7 @@ from .pdb_utils import get_bb_candidates, get_backbone_atoms
 from .MolSys import MolSys, MolecularSystemBase
 from .MolSysIC import MolSysIC
 from .Topology import get_non_bonded_pairs
-from .base_classes import Ensemble, EXTERNAL, MIXED
+from .base_classes import Ensemble, MIXED
 
 default_energy_func = scoring.ljEnergyFunc()
 
@@ -432,7 +432,7 @@ class RotamerEnsemble(Ensemble):
 
     def update(self, no_lib=False):
         # The rotamers are placed again, so energies with the environment are recomputed by protein_setup, if at all
-        self._clear_energy('clash', 'minimization')
+        self._clear_external()
         self.atom_energies = None
 
         # Sample from library if requested
@@ -622,6 +622,9 @@ class RotamerEnsemble(Ensemble):
         site_pos : ArrayLike
             3x3 array of ordered backbone atom coordinates of new site (N CA C) (Default value = None)
         """
+        # The rotamers move, so their energies with the environment no longer apply
+        self._clear_external()
+
         if site_pos is None:
             bbs = parse_backbone(self, kind="global")
         else:
@@ -909,8 +912,7 @@ class RotamerEnsemble(Ensemble):
         scores = np.array([self._min_one(i, ic, dummy, callback=callback) for i, ic in enumerate(self.internal_coords)])
         scores -= scores.min()
 
-        # The score includes external energies, so it replaces the clash term
-        self._clear_energy('clash')
+        # The score includes external energies, so the term replaces the clash term
         self._set_energy('minimization', scores / np.exp(-scores).sum(), MIXED)
         if self._do_trim:
             self.trim_rotamers()
@@ -998,15 +1000,10 @@ class RotamerEnsemble(Ensemble):
         keep_idx : ArrayLike[int]
             Indices of rotamers to keep. If None rotamers will be trimmed based off of `self.trim_tol`.
         """
-        weights = self.weights
         if keep_idx is None:
-            arg_sort_weights = np.argsort(weights)[::-1]
-            sorted_weights = weights[arg_sort_weights]
-            cumulative_weights = np.cumsum(sorted_weights)
-            cutoff = np.maximum(1, len(cumulative_weights[cumulative_weights < 1 - self.trim_tol]))
-            keep_idx = arg_sort_weights[:cutoff]
+            keep_idx = self._trim_keep_idx()
 
-        if len(weights) == len(self.internal_coords):
+        if len(self.prior_weights) == len(self.internal_coords):
             self.internal_coords = self.internal_coords.copy()
             self.internal_coords.use_frames(keep_idx)
 
@@ -1020,24 +1017,6 @@ class RotamerEnsemble(Ensemble):
     def centroid(self):
         """Get the centroid of the whole rotamer ensemble."""
         return self._coords.mean(axis=(0, 1))
-
-    def evaluate(self):
-        """Place rotamer ensemble on protein site and set the ``'clash'`` energy term, which determines
-        ``log_partition``.
-
-        The term replaces any earlier one and the ``'minimization'`` term, so evaluating again, e.g. after the protein
-        has moved, does not count external energies twice."""
-
-        # Calculate external energies
-        energies = self.energy_func(self)
-
-        # The minimization term includes external energies, which the clash term replaces
-        self._clear_energy('minimization')
-        self._set_energy('clash', energies, EXTERNAL)
-
-        # Remove low-weight rotamers from ensemble
-        if self._do_trim:
-            self.trim_rotamers()
 
     def save_pdb(self, name: str = None) -> None:
         """
@@ -1283,7 +1262,7 @@ class RotamerEnsemble(Ensemble):
         else:
             idxs = np.arange(len(dihedrals))
             # Same rotamers, so the prior weights still apply, but the energies with the environment change
-            self._clear_energy('clash', 'minimization')
+            self._clear_external()
 
         self._dihedrals = dihedrals
         z_matrix = self.internal_coords.batch_set_dihedrals(idxs, np.deg2rad(dihedrals), 1, self.dihedral_atoms)

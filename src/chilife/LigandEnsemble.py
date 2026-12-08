@@ -20,7 +20,7 @@ from .alignment_methods import ligand_alignment_methods, linear_alignment
 from .MolSys import MolSys, MolecularSystemBase
 from .MolSysIC import MolSysIC
 from .Topology import get_non_bonded_pairs
-from .base_classes import Ensemble, EXTERNAL
+from .base_classes import Ensemble
 from .math_utils import simple_cycle_vertices
 
 default_energy_func = scoring.ljEnergyFunc()
@@ -461,7 +461,7 @@ class LigandEnsemble(Ensemble):
             ``no_lib=True`` chiLife will not use the underlying rotamer library.
         """
         # The conformers are placed again, so energies with the environment are recomputed by protein_setup, if at all
-        self._clear_energy("clash")
+        self._clear_external()
         self.atom_energies = None
 
         # Sample from library if requested
@@ -749,21 +749,6 @@ class LigandEnsemble(Ensemble):
         else:
             return coords, new_weights
 
-    def evaluate(self):
-        """Place rotamer ensemble on protein site and set the ``'clash'`` energy term, which determines
-        ``log_partition``.
-
-        The term replaces any earlier one, so evaluating again, e.g. after the protein has moved, does not count
-        external energies twice."""
-
-        # Calculate external energies
-        energies = self.energy_func(self)
-        self._set_energy("clash", energies, EXTERNAL)
-
-        # Remove low-weight rotamers from ensemble
-        if self._do_trim:
-            self.trim_rotamers()
-
     def trim_rotamers(self, keep_idx: ArrayLike = None) -> None:
         """
         Remove rotamers with small weights from ensemble
@@ -773,17 +758,10 @@ class LigandEnsemble(Ensemble):
         keep_idx : ArrayLike[int]
             Indices of rotamers to keep. If None rotamers will be trimmed based off of ``self.trim_tol``
         """
-        weights = self.weights
         if keep_idx is None:
-            arg_sort_weights = np.argsort(weights)[::-1]
-            sorted_weights = weights[arg_sort_weights]
-            cumulative_weights = np.cumsum(sorted_weights)
-            cutoff = np.maximum(
-                1, len(cumulative_weights[cumulative_weights < 1 - self.trim_tol])
-            )
-            keep_idx = arg_sort_weights[:cutoff]
+            keep_idx = self._trim_keep_idx()
 
-        if len(weights) == len(self.internal_coords):
+        if len(self.prior_weights) == len(self.internal_coords):
             self.internal_coords = self.internal_coords.copy()
             self.internal_coords.use_frames(keep_idx)
 
@@ -945,6 +923,9 @@ class LigandEnsemble(Ensemble):
 
         if self.alignment_method is None:
             return None
+
+        # The conformers move, so their energies with the environment no longer apply
+        self._clear_external()
 
         if target_pos is None:
             target_pos = self.protein.select_atoms(
@@ -1201,7 +1182,7 @@ class LigandEnsemble(Ensemble):
         else:
             idxs = np.arange(len(dihedrals))
             # Same conformers, so the prior weights still apply, but the energies with the environment change
-            self._clear_energy("clash")
+            self._clear_external()
 
         self._dihedrals = dihedrals
         z_matrix = self.internal_coords.batch_set_dihedrals(

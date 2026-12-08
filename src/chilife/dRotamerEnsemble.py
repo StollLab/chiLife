@@ -1,7 +1,6 @@
 import igraph as ig
 from copy import deepcopy
 from itertools import combinations
-import logging
 import warnings
 import inspect
 from functools import partial
@@ -19,7 +18,7 @@ import chilife.scoring as scoring
 from chilife.protein_utils import make_mda_uni
 from .MolSysIC import MolSysIC
 from .Topology import get_non_bonded_pairs
-from .base_classes import Ensemble, INTERNAL, EXTERNAL
+from .base_classes import Ensemble, INTERNAL
 
 class dRotamerEnsemble(Ensemble):
     """Create new dRotamerEnsemble object.
@@ -367,7 +366,7 @@ class dRotamerEnsemble(Ensemble):
 
     def protein_setup(self):
         # Recomputed below if clashes are evaluated
-        self._clear_energy('clash')
+        self._clear_external()
 
         if isinstance(self.protein, (mda.AtomGroup, mda.Universe)):
             if not hasattr(self.protein.universe._topology, "altLocs"):
@@ -607,7 +606,8 @@ class dRotamerEnsemble(Ensemble):
         self.score_base = scores.min()
         scores -= scores.min()
         self.rotamer_scores = scores + self.score_base
-        self._clear_energy('clash')
+        # The rotamers moved, so their energies with the environment no longer apply
+        self._clear_external()
         self._set_energy('minimization', scores / np.exp(-scores).sum(), INTERNAL)
 
     def _objective(self, dihedrals, ic1, ic2):
@@ -697,12 +697,7 @@ class dRotamerEnsemble(Ensemble):
         """Remove low probability rotamers from the ensemble. All rotamers accounting for the population less than
         ``self.trim_tol`` will be removed."""
 
-        weights = self.weights
-        arg_sort_weights = np.argsort(weights)[::-1]
-        sorted_weights = weights[arg_sort_weights]
-        cumulative_weights = np.cumsum(sorted_weights)
-        cutoff = np.maximum(1, len(cumulative_weights[cumulative_weights < 1 - self.trim_tol]))
-        keep_idx = arg_sort_weights[:cutoff]
+        keep_idx = self._trim_keep_idx()
         if hasattr(self, 'cap_MSDs'):
             self.cap_MSDs = self.cap_MSDs[keep_idx]
             self.rotamer_scores = self.rotamer_scores[keep_idx]
@@ -711,21 +706,6 @@ class dRotamerEnsemble(Ensemble):
         self.RE1.trim_rotamers(keep_idx=keep_idx)
         self.RE2.trim_rotamers(keep_idx=keep_idx)
         self._trim_weights(keep_idx)
-
-    def evaluate(self):
-        """Place rotamer ensemble on protein site and set the ``'clash'`` energy term, which determines
-        ``log_partition``.
-
-        The term replaces any earlier one, so evaluating again, e.g. after the protein has moved, does not count
-        external energies twice."""
-        # Calculate external energies
-        energies = self.energy_func(self)
-        self._set_energy('clash', energies, EXTERNAL)
-        logging.info(f"Log of relative partition function: {self.log_partition:.3}")
-
-        # Remove low-weight rotamers from ensemble
-        if self._do_trim:
-            self.trim_rotamers()
 
     def __len__(self):
         """Return the length of the rotamer library (number of rotamers)"""

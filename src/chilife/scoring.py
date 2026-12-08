@@ -7,6 +7,7 @@ from numba import njit
 import MDAnalysis as mda
 
 from .base_classes import Ensemble
+from .globals import KCAL2J, BOLTZ_CONST, AVOGADRO_CONST, GAS_CONST
 
 
 from .MolSys import MolSys, MolecularSystemBase
@@ -532,8 +533,3 @@ class ljEnergyFunc(EnergyFunc):
             system.atom_energies = E.sum(axis=2)
 
         return E.sum(axis=(1, 2))
-
-KCAL2J = 4.184e3  # conversion factor form kcal to J (exact)
-BOLTZ_CONST = 1.380649e-23  # Boltzmann constant, J K^-1 (exact)
-AVOGADRO_CONST = 6.02214076e23  # Avogadro constant, mol^-1 (exact)
-GAS_CONST = BOLTZ_CONST*AVOGADRO_CONST/KCAL2J  # molar gas constant, kcal mol^1 K^-1

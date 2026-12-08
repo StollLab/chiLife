@@ -3,6 +3,86 @@ import numpy as np
 
 
 class Ensemble(ABC):
+    # Class-level defaults, so that ensembles that have not been evaluated, including ones unpickled from versions
+    # without these attributes, have them. ``_free_weights`` are the weights of the free label, normalized to sum to 1
+    # when captured and trimmed along with the ensemble; ``None`` means the current weights are the free-label weights.
+    log_partition = None
+    _free_weights = None
+
+    @property
+    def partition(self):
+        """Ratio of the partition function of the label at its site to that of the free label, ``exp(log_partition)``,
+        or ``None`` if clashes have not been evaluated. It underflows to 0 when the interactions with the environment
+        are extremely unfavorable; use ``log_partition`` in that case."""
+        if self.log_partition is None:
+            return None
+        return float(np.exp(self.log_partition))
+
+    def _reweight_from_free_label(self, energies):
+        """Set ``weights`` and ``log_partition`` from external energies, relative to the weights of the free label.
+
+        The free-label weights are captured on the first evaluation after :meth:`_reset_free_label`, so evaluating
+        again, e.g. after the protein has moved, does not count external energies twice. Rotamers trimmed since the
+        capture contribute nothing to the partition function at the site.
+
+        Parameters
+        ----------
+        energies : numpy.ndarray
+            External energy of each rotamer, in kcal/mol.
+        """
+        from .scoring import reweight_rotamers  # scoring imports this module
+
+        if self._free_label_weights() is None:
+            self._free_weights = self.weights / self.weights.sum()
+
+        self.weights, log_z = reweight_rotamers(energies, self.temp, self._free_weights, log_partition=True)
+        # log_z is relative to the remaining free weights; the reference is the full free label, which summed to 1.
+        self.log_partition = log_z + float(np.log(self._free_weights.sum()))
+
+    def _reset_free_label(self):
+        """Declare the current weights to be those of the free label, e.g. after they were reset to the rotamer
+        library or changed by minimization. Clears ``log_partition`` until the next evaluation."""
+        self._free_weights = None
+        self.log_partition = None
+
+    def _free_label_weights(self):
+        """Captured weights of the free label for the current rotamers, or ``None`` if none have been captured, i.e.
+        the current weights are those of the free label."""
+        return self._check_stored_weights(self._free_weights, 'free-label')
+
+    def _check_stored_weights(self, stored, kind):
+        """Return weights stored for the current rotamers, raising if they no longer match them.
+
+        Every operation that replaces or trims the rotamers also resets or trims the stored weights, so a mismatch means
+        the rotamers or ``weights`` were changed some other way. Discarding the stored weights would instead take the
+        current weights as the reference, which can count external energies or minimization scores twice.
+
+        Parameters
+        ----------
+        stored : numpy.ndarray or None
+            Weights stored for the current rotamers, or ``None`` if none are stored.
+        kind : str
+            Which weights these are, for the error message.
+
+        Returns
+        -------
+        stored : numpy.ndarray or None
+            ``stored``, unchanged.
+        """
+        if stored is not None and len(stored) != len(self.weights):
+            raise RuntimeError(
+                f'The stored {kind} weights are for {len(stored)} rotamers, but the ensemble has {len(self.weights)} '
+                f'weights. Replace rotamers with the `coords` or `dihedrals` setters, remove them with '
+                f'`trim_rotamers`, or reset the ensemble with `update()`, rather than assigning `weights` or changing '
+                f'the rotamers directly.'
+            )
+        return stored
+
+    def _trim_free_label(self, keep_idx):
+        """Keep the captured free-label weights of the rotamers at ``keep_idx``; call before trimming ``weights``."""
+        if self._free_label_weights() is not None:
+            self._free_weights = self._free_weights[keep_idx]
+
     def __str__(self):
         return (
             f"Ligand ensemble with {np.size(self.weights)} members\n"

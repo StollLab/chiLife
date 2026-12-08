@@ -230,3 +230,70 @@ def test_dihedrals():
                     [-2.94511378,  2.18546192, -2.59115287, -1.2207707 , -2.05741481, -2.73392102]])
 
     np.testing.assert_almost_equal(SL2.dihedrals, ans)
+
+
+def test_partition():
+    assert isinstance(SL2.partition, float)
+    assert SL2.partition > 0
+    np.testing.assert_allclose(SL2.log_partition, np.log(SL2.partition))
+
+    # Evaluating again is relative to the same free-label weights. Use a new label so SL2 is not changed for other tests.
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False)
+    log_z = dSL.log_partition
+    dSL.evaluate()
+    np.testing.assert_allclose(dSL.log_partition, log_z, rtol=1e-12)
+
+    dSL = xl.dSpinLabel('DHC', (28, 32), gb1, minimize=False, eval_clash=False, rotlib='test_data/DHC')
+    assert dSL.partition is None
+
+
+def _minimized_weights(dSL, base_weights):
+    scores = dSL.rotamer_scores - dSL.rotamer_scores.min()
+    ans = base_weights * np.exp(-scores / (xl.scoring.GAS_CONST * dSL.temp) / np.exp(-scores).sum())
+    return ans / ans.sum()
+
+
+@pytest.mark.parametrize('eval_clash', [True, False])
+def test_minimize_again_does_not_double_count(eval_clash):
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False, eval_clash=eval_clash)
+    lib_weights = dSL.RE1._weights.copy()
+    np.testing.assert_allclose(dSL._premin_weights, lib_weights, rtol=1e-12)
+
+    # Minimizing again reweights the library weights, not the minimized weights or those with external energies
+    dSL.minimize()
+    assert dSL.partition is None
+    np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, lib_weights), rtol=1e-10)
+
+    dSL.minimize()
+    np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, lib_weights), rtol=1e-10)
+
+
+def test_minimize_after_trim():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC')
+    assert len(dSL) < len(dSL.RE1._weights)
+
+    # The weights from before minimization are trimmed along with the ensemble
+    premin_weights = dSL._premin_weights.copy()
+    assert len(premin_weights) == len(dSL)
+    dSL.minimize()
+    np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, premin_weights), rtol=1e-10)
+
+
+def test_mismatched_premin_weights_raise():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False, eval_clash=False)
+    dSL._premin_weights = dSL._premin_weights[:-1]
+    with pytest.raises(RuntimeError, match='pre-minimization weights'):
+        dSL.minimize()
+
+
+def test_evaluate_after_minimize_uses_minimized_weights():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False)
+    dSL.minimize()
+
+    # The minimized weights are those of the free label for the next evaluation
+    minimized_weights = dSL.weights.copy()
+    dSL.evaluate()
+    energies = dSL.energy_func(dSL)
+    RT = xl.scoring.GAS_CONST * dSL.temp
+    np.testing.assert_allclose(dSL.log_partition, np.log(np.sum(minimized_weights * np.exp(-energies / RT))),
+                               rtol=1e-10)

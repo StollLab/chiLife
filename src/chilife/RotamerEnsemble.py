@@ -104,6 +104,23 @@ class RotamerEnsemble(Ensemble):
            Defaults to False.
         use_H : bool
            Determines if hydrogen atoms are used or not. Defaults to False.
+
+    Attributes
+    ----------
+    log_partition : float or None
+        Natural logarithm of the ratio of the partition function of the label at its site to that of the free label,
+        ``ln(sum_i(w_i * exp(-E_i / RT)))``. The free label is the label without its environment, as described by the
+        rotamer library. ``w_i`` are its weights, normalized to sum to 1: the weights before the first clash
+        evaluation, with rotamers trimmed since then contributing nothing. ``E_i`` are the energies of interaction
+        with the environment from ``energy_func``. ``-RT * log_partition`` is the free energy change from placing the
+        label into the environment of its site, approximating each rotamer by a single conformation and holding the
+        environment fixed. Negative values mean that the interactions with the environment are unfavorable overall.
+        Set by :meth:`evaluate`. ``None`` if clashes have not been evaluated, i.e. when there is no protein,
+        ``eval_clash=False`` or ``minimize=True``. Values are only comparable between ensembles that use the same
+        ``energy_func``, ``temp`` and ``clash_radius``.
+    partition : float or None
+        The ratio of partition functions itself, ``exp(log_partition)``, or ``None`` if ``log_partition`` is
+        ``None``. Underflows to 0 when the interactions with the environment are extremely unfavorable.
        """
 
 
@@ -181,7 +198,6 @@ class RotamerEnsemble(Ensemble):
         # Allocate variables for clash evaluations
         self.atom_energies = None
         self.clash_ignore_idx = None
-        self.partition = 1
 
         # Assign a name to the label
         self.name = self.rotlib
@@ -411,12 +427,16 @@ class RotamerEnsemble(Ensemble):
         return cls(resname, site, chain=chain, rotlib=lib, **kwargs)
 
     def update(self, no_lib=False):
+        # Recomputed by protein_setup if clashes are evaluated
+        self.log_partition = None
+
         # Sample from library if requested
         if self._sample_size and len(self.dihedral_atoms) > 0:
             mask = self.sigmas.sum(axis=0) == 0
 
             # Draw samples
             self._coords, self.weights, self.internal_coords = self.sample(self._sample_size, off_rotamer=~mask, return_dihedrals=True)
+            self._reset_free_label()
 
             dihedrals = self.internal_coords.get_dihedral(1, self.dihedral_atoms, all_frames=True)
             self._dihedrals = np.rad2deg(dihedrals)
@@ -427,6 +447,7 @@ class RotamerEnsemble(Ensemble):
             self._dihedrals = self._lib_dihedrals.copy()
             self.internal_coords = self._lib_IC
             self.weights = self._weights.copy()
+            self._reset_free_label()
 
         if self.protein is not None:
             self.protein_setup()
@@ -861,6 +882,13 @@ class RotamerEnsemble(Ensemble):
         """
         Minimize the energy of the rotamers in dihedral space and re-weight with respect to the new energies.
 
+        The weights are recomputed from those of the free label, so minimizing after :meth:`evaluate` or a previous
+        minimization does not count external energies twice. The minimization score combines external and internal
+        energies with a dihedral deviation penalty, so it gives no ratio of the partition function at the site to that
+        of the free label: ``self.log_partition`` is set to ``None``. A later :meth:`evaluate` recomputes the weights
+        from those of the free label with the external energies of the minimized rotamers, replacing the weights from
+        minimization.
+
         Parameters
         ----------
         callback : callable
@@ -873,8 +901,12 @@ class RotamerEnsemble(Ensemble):
         scores = np.array([self._min_one(i, ic, dummy, callback=callback) for i, ic in enumerate(self.internal_coords)])
         scores -= scores.min()
 
-        self.weights *= np.exp(-scores / (GAS_CONST * self.temp) / np.exp(-scores).sum())
+        # The score includes external energies, so start from the free label and keep it for later evaluations.
+        if self._free_label_weights() is None:
+            self._free_weights = self.weights / self.weights.sum()
+        self.weights = self._free_weights * np.exp(-scores / (GAS_CONST * self.temp) / np.exp(-scores).sum())
         self.weights /= self.weights.sum()
+        self.log_partition = None
         if self._do_trim:
             self.trim_rotamers()
 
@@ -974,6 +1006,7 @@ class RotamerEnsemble(Ensemble):
 
         self._coords = self._coords[keep_idx]
         self._dihedrals = self._dihedrals[keep_idx]
+        self._trim_free_label(keep_idx)
         self.weights = self.weights[keep_idx]
         if self.atom_energies is not None:
             self.atom_energies = self.atom_energies[keep_idx]
@@ -987,13 +1020,16 @@ class RotamerEnsemble(Ensemble):
         return self._coords.mean(axis=(0, 1))
 
     def evaluate(self):
-        """Place rotamer ensemble on protein site and recalculate rotamer weights."""
+        """Place rotamer ensemble on protein site and recalculate rotamer weights and ``log_partition``.
+
+        The weights are recomputed from those of the free label, so evaluating again, e.g. after the protein has moved,
+        does not count external energies twice."""
 
         # Calculate external energies
         energies = self.energy_func(self)
 
         # Calculate total weights (combining internal and external)
-        self.weights, self.partition = scoring.reweight_rotamers(energies, self.temp, self.weights)
+        self._reweight_from_free_label(energies)
 
         # Remove low-weight rotamers from ensemble
         if self._do_trim:
@@ -1214,9 +1250,11 @@ class RotamerEnsemble(Ensemble):
         # Check if they are all at the same site
         self._dihedrals = np.rad2deg([ic.get_dihedral(1, self.dihedral_atoms) for ic in self.internal_coords])
 
-        # Apply uniform weights
+        # Apply uniform weights, which become those of the free label
         self.weights = np.ones(len(self._dihedrals))
         self.weights /= self.weights.sum()
+        self._reset_free_label()
+        self.atom_energies = None  # from the previous rotamers
 
     @property
     def dihedrals(self):
@@ -1239,9 +1277,13 @@ class RotamerEnsemble(Ensemble):
             # Apply uniform weights
             self.weights = np.ones(len(dihedrals))
             self.weights /= self.weights.sum()
+            self._reset_free_label()
+            self.atom_energies = None  # from the previous rotamers
             idxs = [0 for _ in range(len(dihedrals))]
         else:
             idxs = np.arange(len(dihedrals))
+            # Same rotamers, so the free-label weights still apply, but the energies at the site change
+            self.log_partition = None
 
         self._dihedrals = dihedrals
         z_matrix = self.internal_coords.batch_set_dihedrals(idxs, np.deg2rad(dihedrals), 1, self.dihedral_atoms)

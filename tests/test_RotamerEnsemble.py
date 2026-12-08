@@ -555,3 +555,152 @@ def test_from_mda_alt_prot(res):
     assert mda_residue.resname != res
     RL = chilife.RotamerEnsemble.from_mda(mda_residue, use_H=True)
     assert RL.res == res
+
+
+def test_partition_matches_reweighting():
+    # Same ensemble without clash evaluation gives the free-label weights and the external energies
+    free = chilife.SpinLabel('R1M', 28, ubq, eval_clash=False, trim=False)
+    assert free.partition is None
+    energies = free.energy_func(free)
+
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    boltzmann = np.exp(-energies / (chilife.scoring.GAS_CONST * SL.temp))
+    ans = np.sum(free.weights * boltzmann) / np.sum(free.weights)
+
+    assert isinstance(SL.partition, float)
+    np.testing.assert_allclose(SL.partition, ans, rtol=1e-10)
+    np.testing.assert_allclose(SL.log_partition, np.log(ans), rtol=1e-10)
+
+
+def test_reevaluation_does_not_double_count():
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    log_z, weights = SL.log_partition, SL.weights.copy()
+
+    SL.evaluate()
+    np.testing.assert_allclose(SL.log_partition, log_z, rtol=1e-12)
+    np.testing.assert_allclose(SL.weights, weights, rtol=1e-12)
+
+    # update() places the coordinates again, which changes the energies at single (float32) precision
+    SL.update(no_lib=True)
+    np.testing.assert_allclose(SL.log_partition, log_z, rtol=1e-4)
+    np.testing.assert_allclose(SL.weights, weights, rtol=1e-4)
+
+    # Without clash evaluation, update() resets the weights to the library and leaves no partition function
+    SL.eval_clash = False
+    SL.update()
+    assert SL.log_partition is None
+    assert SL.partition is None
+
+
+def test_reevaluation_after_trim():
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    z, weights = SL.partition, SL.weights.copy()
+    keep_idx = np.argsort(weights)[::-1][:10]
+
+    # Trimmed rotamers contribute nothing; Z stays relative to the full free label
+    SL.trim_rotamers(keep_idx=keep_idx)
+    SL.evaluate()
+    np.testing.assert_allclose(SL.partition, z * weights[keep_idx].sum(), rtol=1e-10)
+    np.testing.assert_allclose(SL.weights, weights[keep_idx] / weights[keep_idx].sum(), rtol=1e-10)
+
+
+def test_partition_buried_vs_exposed():
+    buried = chilife.SpinLabel('R1M', 20, U)
+    exposed = chilife.SpinLabel('R1M', 238, U)
+    assert buried.partition < exposed.partition
+
+
+def test_partition_none_without_clash_evaluation():
+    assert chilife.SpinLabel('R1M').partition is None
+
+    SL = chilife.SpinLabel('R1M', 28, ubq)
+    assert SL.partition is not None
+
+    # Minimization changes the weights without computing a partition function
+    SL.minimize()
+    assert SL.partition is None
+
+
+def _log_partition(weights, energies, temp):
+    return np.log(np.sum(weights * np.exp(-energies / (chilife.scoring.GAS_CONST * temp))) / np.sum(weights))
+
+
+def test_minimize_starts_from_free_label():
+    # Minimizing an evaluated ensemble gives the same weights as minimizing one that was never evaluated
+    free = chilife.SpinLabel('R1M', 28, ubq, eval_clash=False, trim=False)
+    lib_weights = free.weights.copy()
+    free.minimize()
+
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    SL.minimize()
+    assert SL.partition is None
+    np.testing.assert_allclose(SL.weights, free.weights, rtol=1e-6)
+
+    # A later evaluation is relative to the library weights, with the energies of the minimized rotamers
+    SL.evaluate()
+    energies = SL.energy_func(SL)
+    np.testing.assert_allclose(SL.log_partition, _log_partition(lib_weights, energies, SL.temp), rtol=1e-10)
+
+
+def test_coords_setter_resets_free_label():
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    n = len(SL)
+
+    # Same number of rotamers: the new uniform weights, not the library weights, are those of the free label
+    SL.coords = SL.coords.copy()
+    assert SL.partition is None
+    SL.evaluate()
+    energies = SL.energy_func(SL)
+    np.testing.assert_allclose(SL.log_partition, _log_partition(np.ones(n), energies, SL.temp), rtol=1e-10)
+
+    SL.coords = SL.coords[:5].copy()
+    SL.evaluate()
+    energies = SL.energy_func(SL)
+    np.testing.assert_allclose(SL.log_partition, _log_partition(np.ones(5), energies, SL.temp), rtol=1e-10)
+
+
+def test_dihedrals_setter_partition():
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    log_z = SL.log_partition
+
+    # Same rotamers keep the free-label weights; the partition function is stale until the next evaluation
+    SL.dihedrals = SL.dihedrals.copy()
+    assert SL.partition is None
+    SL.evaluate()
+    np.testing.assert_allclose(SL.log_partition, log_z, rtol=1e-4)
+
+    # A different number of rotamers gives uniform free-label weights
+    with pytest.warns(UserWarning):
+        SL.dihedrals = SL.dihedrals[:5].copy()
+    assert SL.partition is None
+    SL.evaluate()
+    energies = SL.energy_func(SL)
+    np.testing.assert_allclose(SL.log_partition, _log_partition(np.ones(5), energies, SL.temp), rtol=1e-10)
+
+
+def test_trim_after_rotamers_replaced():
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    SL.trim_rotamers(keep_idx=np.arange(10))
+    SL.evaluate()
+
+    with pytest.warns(UserWarning):
+        SL.dihedrals = np.tile(SL.dihedrals[:1], (50, 1))
+    SL.trim_rotamers(keep_idx=np.arange(40, 50))
+    assert len(SL) == 10
+
+
+def test_mismatched_free_label_weights_raise():
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    assert SL._free_label_weights() is not None
+
+    # Stored free-label weights that no longer match the rotamers are not silently replaced by the current weights
+    SL.weights = np.full(len(SL) + 1, 1 / (len(SL) + 1))
+    with pytest.raises(RuntimeError, match='free-label weights'):
+        SL.evaluate()
+    with pytest.raises(RuntimeError, match='free-label weights'):
+        SL.trim_rotamers(keep_idx=np.arange(5))
+
+    # update() resets the ensemble, including the stored weights
+    SL.update()
+    assert len(SL.weights) == len(SL)
+    assert SL.partition is not None

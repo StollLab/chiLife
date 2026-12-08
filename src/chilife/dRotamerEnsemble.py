@@ -117,10 +117,31 @@ class dRotamerEnsemble(Ensemble):
             Monofunctional ensemble subunit attached to the first site.
         RE2 : RotamerEnsemble
             Monofunctional ensemble subunit attached to the second site.
+        log_partition : float or None
+            Natural logarithm of the ratio of the partition function of the label at its sites to that of the free
+            label, ``ln(sum_i(w_i * exp(-E_i / RT)))``. The free label is the label without its environment, as
+            described by the rotamer library. ``w_i`` are its weights, normalized to sum to 1: the weights before the
+            first clash evaluation, with rotamers trimmed since then contributing nothing. With ``minimize=True`` (the
+            default) they are the weights after minimization, which includes no interactions with the environment.
+            ``E_i`` are the energies of interaction with the environment from ``energy_func``.
+            ``-RT * log_partition`` is the free energy change from placing the label into the environment of its
+            sites, approximating each rotamer by a single conformation and holding the environment fixed. Negative
+            values mean that the interactions with the environment are unfavorable overall. Set by :meth:`evaluate`.
+            ``None`` if clashes have not been evaluated, i.e. when there is no protein or ``eval_clash=False``.
+            Values are only comparable between ensembles that use the same ``energy_func``, ``temp`` and
+            ``clash_radius``.
+        partition : float or None
+            The ratio of partition functions itself, ``exp(log_partition)``, or ``None`` if ``log_partition`` is
+            ``None``. Underflows to 0 when the interactions with the environment are extremely unfavorable.
     """
 
 
     backbone_atoms = ["H", "N", "CA", "HA", "C", "O"]
+
+    # Weights before the first minimization, normalized to sum to 1 when captured and trimmed along with the ensemble,
+    # so that minimizing again does not apply the minimization scores twice. ``None`` until the first minimization;
+    # a class-level default so that ensembles unpickled from versions without this attribute have it.
+    _premin_weights = None
 
     def __init__(self, res, sites, protein=None, chain=None, rotlib=None, **kwargs):
         self.res = res
@@ -344,6 +365,9 @@ class dRotamerEnsemble(Ensemble):
         self._bonds = all_pairs - self._non_bonded
 
     def protein_setup(self):
+        # Recomputed below if clashes are evaluated
+        self.log_partition = None
+
         if isinstance(self.protein, (mda.AtomGroup, mda.Universe)):
             if not hasattr(self.protein.universe._topology, "altLocs"):
                 self.protein.universe.add_TopologyAttr('altLocs', np.full(len(self.protein.universe.atoms), ""))
@@ -542,6 +566,11 @@ class dRotamerEnsemble(Ensemble):
         Minimize rotamers in dihedral space in the current context. Performed by default unless the ``minimize=False``
         keyword argument is used during construction. Note that the minimization method is controlled by the
 
+        The weights are recomputed from those before the first minimization, so minimizing again does not apply the
+        minimization scores twice, and external energies from an earlier :meth:`evaluate` are not included. The
+        minimized weights become those of the free label for the next :meth:`evaluate`, and ``log_partition`` is set
+        to ``None`` until then.
+
         Parameters
         ----------
         callback: Callable
@@ -572,8 +601,17 @@ class dRotamerEnsemble(Ensemble):
         self.score_base = scores.min()
         scores -= scores.min()
         self.rotamer_scores = scores + self.score_base
-        self.weights *= np.exp(-scores / (scoring.GAS_CONST * self.temp) / np.exp(-scores).sum())
+        # Reweight the weights from before the first minimization, so that minimizing again does not apply the scores
+        # twice. Capture them from the free label, which excludes external energies from an earlier evaluation.
+        premin_weights = self._check_stored_weights(self._premin_weights, 'pre-minimization')
+        if premin_weights is None:
+            free_weights = self._free_label_weights()
+            base_weights = self.weights if free_weights is None else free_weights
+            premin_weights = self._premin_weights = base_weights / base_weights.sum()
+        self.weights = premin_weights * np.exp(-scores / (scoring.GAS_CONST * self.temp) / np.exp(-scores).sum())
         self.weights /= self.weights.sum()
+        # Minimization includes no external energies, so the minimized weights become those of the free label.
+        self._reset_free_label()
 
     def _objective(self, dihedrals, ic1, ic2):
         """
@@ -673,17 +711,23 @@ class dRotamerEnsemble(Ensemble):
 
         if hasattr(self, 'rot_clash_energy'):
             self.rot_clash_energy = self.rot_clash_energy[keep_idx]
+        self._trim_free_label(keep_idx)
+        if self._check_stored_weights(self._premin_weights, 'pre-minimization') is not None:
+            self._premin_weights = self._premin_weights[keep_idx]
         self.RE1.trim_rotamers(keep_idx=keep_idx)
         self.RE2.trim_rotamers(keep_idx=keep_idx)
 
     def evaluate(self):
-        """Place rotamer ensemble on protein site and recalculate rotamer weights."""
+        """Place rotamer ensemble on protein site and recalculate rotamer weights and ``log_partition``.
+
+        The weights are recomputed from those of the free label, so evaluating again, e.g. after the protein has moved,
+        does not count external energies twice."""
         # Calculate external energies
         energies = self.energy_func(self)
         self.rot_clash_energy = energies
         # Calculate total weights (combining internal and external)
-        self.weights, self.partition = scoring.reweight_rotamers(energies, self.temp, self.weights)
-        logging.info(f"Relative partition function: {self.partition:.3}")
+        self._reweight_from_free_label(energies)
+        logging.info(f"Log of relative partition function: {self.log_partition:.3}")
 
         # Remove low-weight rotamers from ensemble
         if self._do_trim:

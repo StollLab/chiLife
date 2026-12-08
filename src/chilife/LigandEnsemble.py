@@ -93,6 +93,23 @@ class LigandEnsemble(Ensemble):
            Defaults to ``False``.
         use_H : bool
            Determines if hydrogen atoms are used or not. Defaults to ``True``.
+
+    Attributes
+    ----------
+    log_partition : float or None
+        Natural logarithm of the ratio of the partition function of the ligand at its site to that of the free ligand,
+        ``ln(sum_i(w_i * exp(-E_i / RT)))``. The free ligand is the ligand without its environment, as described by its
+        conformer library. ``w_i`` are its conformer weights, normalized to sum to 1: the weights before the first
+        clash evaluation, with conformers trimmed since then contributing nothing. ``E_i`` are the energies of
+        interaction with the environment from ``energy_func``. ``-RT * log_partition`` is the free energy change from
+        placing the ligand into the environment of its site, approximating each conformer by a single conformation and
+        holding the environment fixed. Negative values mean that the interactions with the environment are
+        unfavorable overall. Set by :meth:`evaluate`. ``None`` if clashes have not been evaluated, i.e. when there is
+        no protein or ``eval_clash=False``. Values are only comparable between ensembles that use the same
+        ``energy_func``, ``temp`` and ``clash_radius``.
+    partition : float or None
+        The ratio of partition functions itself, ``exp(log_partition)``, or ``None`` if ``log_partition`` is
+        ``None``. Underflows to 0 when the interactions with the environment are extremely unfavorable.
     """
 
     def __init__(self, res, site=None, protein=None, chain=None, rotlib=None, **kwargs):
@@ -169,7 +186,6 @@ class LigandEnsemble(Ensemble):
         # Allocate variables for clash evaluations
         self.atom_energies = None
         self.clash_ignore_idx = None
-        self.partition = 1
 
         # Assign a name to the label
         self.name = self.rotlib
@@ -440,6 +456,9 @@ class LigandEnsemble(Ensemble):
             Argument to toggle using the current ensemble as a library or using the underlying rotamer library. If
             ``no_lib=True`` chiLife will not use the underlying rotamer library.
         """
+        # Recomputed by protein_setup if clashes are evaluated
+        self.log_partition = None
+
         # Sample from library if requested
         if self._sample_size and len(self.dihedral_atoms) > 0:
             mask = self.sigmas.sum(axis=0) == 0
@@ -448,6 +467,7 @@ class LigandEnsemble(Ensemble):
             self._coords, self.weights, self.internal_coords = self.sample(
                 self._sample_size, off_rotamer=~mask, return_dihedrals=True
             )
+            self._reset_free_label()
 
             dihedrals = np.asarray(
                 [
@@ -463,6 +483,7 @@ class LigandEnsemble(Ensemble):
             self._dihedrals = self._lib_dihedrals.copy()
             self.internal_coords = self._lib_IC
             self.weights = self._weights.copy()
+            self._reset_free_label()
 
         if self.protein is not None:
             self.protein_setup()
@@ -725,15 +746,16 @@ class LigandEnsemble(Ensemble):
             return coords, new_weights
 
     def evaluate(self):
-        """Place rotamer ensemble on protein site and recalculate rotamer weights."""
+        """Place rotamer ensemble on protein site and recalculate rotamer weights and ``log_partition``.
+
+        The weights are recomputed from those of the free ligand, so evaluating again, e.g. after the protein has
+        moved, does not count external energies twice."""
 
         # Calculate external energies
         energies = self.energy_func(self)
 
         # Calculate total weights (combining internal and external)
-        self.weights, self.partition = scoring.reweight_rotamers(
-            energies, self.temp, self.weights
-        )
+        self._reweight_from_free_label(energies)
 
         # Remove low-weight rotamers from ensemble
         if self._do_trim:
@@ -763,6 +785,7 @@ class LigandEnsemble(Ensemble):
 
         self._coords = self._coords[keep_idx]
         self._dihedrals = self._dihedrals[keep_idx]
+        self._trim_free_label(keep_idx)
         self.weights = self.weights[keep_idx]
         if self.atom_energies is not None:
             self.atom_energies = self.atom_energies[keep_idx]
@@ -1146,9 +1169,11 @@ class LigandEnsemble(Ensemble):
         if len(self.dihedral_atoms) == 1:
             self._dihedrals = self.dihedrals[:, None]
 
-        # Apply uniform weights
+        # Apply uniform weights, which become those of the free ligand
         self.weights = np.ones(len(self._dihedrals))
         self.weights /= self.weights.sum()
+        self._reset_free_label()
+        self.atom_energies = None  # from the previous rotamers
 
     @property
     def dihedrals(self):
@@ -1174,9 +1199,13 @@ class LigandEnsemble(Ensemble):
             # Apply uniform weights
             self.weights = np.ones(len(dihedrals))
             self.weights /= self.weights.sum()
+            self._reset_free_label()
+            self.atom_energies = None  # from the previous rotamers
             idxs = [0 for _ in range(len(dihedrals))]
         else:
             idxs = np.arange(len(dihedrals))
+            # Same conformers, so the free-ligand weights still apply, but the energies at the site change
+            self.log_partition = None
 
         self._dihedrals = dihedrals
         z_matrix = self.internal_coords.batch_set_dihedrals(

@@ -372,7 +372,9 @@ def test_use_local_library():
 
 def test_add_new_default_library():
     weights = np.ones(216) / 216
+    # Ensemble weights are normalized; the library weights sum to 1 only approximately
     oweights = np.loadtxt("test_data/R1M.weights")
+    oweights /= oweights.sum()
     dihedral_names = np.loadtxt("test_data/R1M.chi", dtype="U").tolist()
     spin_atoms = ["N1", "O1"]
     chilife.create_library(
@@ -407,7 +409,9 @@ def test_add_new_default_library():
 
 def test_use_secondary_label():
     weights = np.ones(216) / 216
+    # Ensemble weights are normalized; the library weights sum to 1 only approximately
     oweights = np.loadtxt("test_data/R1M.weights")
+    oweights /= oweights.sum()
     dihedral_names = np.loadtxt("test_data/R1M.chi", dtype="U").tolist()
     spin_atoms = ["N1", "O1"]
     chilife.create_library(

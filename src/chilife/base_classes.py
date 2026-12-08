@@ -1,118 +1,215 @@
 from abc import ABC
+import warnings
 import numpy as np
+from scipy.special import logsumexp
+
+# Kinds of energy terms. Internal terms describe the label without its environment, external terms its interactions
+# with the environment. Mixed terms contain both and cannot be separated, so no partition function can be computed
+# while one is present.
+INTERNAL, EXTERNAL, MIXED = 'internal', 'external', 'mixed'
+
+
+def _read_only(array):
+    """Read-only view of ``array``, so that changing it in place raises instead of having no effect."""
+    view = array.view()
+    view.flags.writeable = False
+    return view
 
 
 class Ensemble(ABC):
-    # Class-level defaults, so that ensembles that have not been evaluated, including ones unpickled from versions
-    # without these attributes, have them. ``_free_weights`` are the weights of the free label, normalized to sum to 1
-    # when captured and trimmed along with the ensemble; ``None`` means the current weights are the free-label weights.
-    log_partition = None
-    _free_weights = None
+    """Base class of rotamer ensembles.
+
+    The population of the rotamers is not stored but derived from the prior weights and named energy terms,
+    ``weights ∝ prior_weights * exp(-sum(energies) / RT)``. Operations such as :meth:`evaluate` and :meth:`minimize`
+    replace their own energy term, so repeating them does not count any energy twice, and the weights and
+    ``log_partition`` follow changes of ``temp``.
+    """
 
     def __setstate__(self, state):
-        # Ensembles pickled before ``weights`` became a property stored it, and ``partition``, as instance attributes,
-        # which the properties would hide.
-        if 'weights' in state:
-            state['_current_weights'] = state.pop('weights')
-        state.pop('partition', None)
+        # Ensembles pickled before the weights were derived stored them, and ``partition``, as instance attributes.
+        # Their weights may include energies of interaction with the environment, but these cannot be separated
+        # anymore, so they become the prior weights.
+        weights = state.pop('weights', None)
+        if weights is None and '_prior_weights' not in state and 'RE1' in state:
+            # Bifunctional ensembles kept their weights in their subunits
+            weights = state['RE1'].weights
+        if weights is not None:
+            state.update(_prior_weights=np.array(weights, dtype=float).reshape(-1), _energies={},
+                         _trimmed_prior=np.empty(0), _trimmed_internal=np.empty(0),
+                         _trimmed_external=np.empty(0))
+        for name in ('partition', 'log_partition', 'rot_clash_energy', '_premin_weights'):
+            state.pop(name, None)
         self.__dict__.update(state)
 
     @property
-    def weights(self):
-        """Relative population of each rotamer.
+    def prior_weights(self):
+        """Weights of the rotamers without energy terms, e.g. from the rotamer library, sampling or a user.
 
-        Assigning ``weights`` declares them to be the weights of the free label, i.e. of the label without its
-        environment: the next :meth:`evaluate` reweights them with the energies of interaction with the environment,
-        and ``log_partition`` is ``None`` until then. Changing the array in place instead is not detected, and the next
-        evaluation discards the change if the ensemble has been evaluated before."""
-        return self._current_weights
+        Assigning ``prior_weights`` starts a new ensemble description: it removes all energy terms, so the weights are
+        the normalized prior weights and ``log_partition`` is ``None`` until the next :meth:`evaluate`. Trimming keeps
+        the prior weights of the remaining rotamers without normalizing them again."""
+        return _read_only(self._prior_weights)
+
+    @prior_weights.setter
+    def prior_weights(self, value):
+        value = np.array(value, dtype=float).reshape(-1)
+        # An ensemble without rotamers, e.g. when none could be placed without clashes, has no weights to check
+        if np.any(value < 0) or (len(value) > 0 and not np.any(value > 0)):
+            raise ValueError('Prior weights must be non-negative, and at least one must be positive.')
+        self._prior_weights = value
+        self._energies = {}
+        self._trimmed_prior = np.empty(0)
+        self._trimmed_internal = np.empty(0)
+        self._trimmed_external = np.empty(0)
+        self._weights_changed()
+
+    @property
+    def energies(self):
+        """Energy terms of the rotamers, in kcal/mol, by name, e.g. ``'clash'`` from :meth:`evaluate`."""
+        return {name: _read_only(values) for name, (kind, values) in self._energies.items()}
+
+    @property
+    def weights(self):
+        """Population of each rotamer, normalized to sum to 1: ``prior_weights * exp(-sum(energies) / RT)``.
+
+        Derived on each access and read-only. Assigning ``weights`` is deprecated; it assigns ``prior_weights``."""
+        if not self._energies:
+            # Exact for normalized prior weights
+            return _read_only(self._prior_weights / self._prior_weights.sum())
+        log_weights = self._log_weights()
+        return _read_only(np.exp(log_weights - logsumexp(log_weights)))
 
     @weights.setter
     def weights(self, value):
-        self._set_weights(value)
-        self._reset_free_label()
+        warnings.warn(
+            'Assigning `weights` is deprecated and will be removed in a future version. Assign `prior_weights` '
+            'instead, which is what assigning `weights` does.',
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        self.prior_weights = value
 
-    def _set_weights(self, value):
-        """Set ``weights`` without changing the free label, e.g. when reweighting or trimming the ensemble."""
-        self._current_weights = value
+    @property
+    def log_partition(self):
+        """Natural logarithm of the ratio of the partition function of the label at its site to that of the free label.
+
+        The free label is the label without its environment: the prior weights with the internal energy terms. At the
+        site, the external terms (``'clash'``) are added. Trimming does not change the value: rotamers removed since
+        the prior weights were assigned keep contributing, with the energies they had when they were removed, which a
+        later :meth:`evaluate` does not update. Rotamers removed while there was no external term contribute to the
+        free label only. ``-RT * log_partition`` is the free energy change from placing the label into the environment
+        of its site, approximating each rotamer by a single conformation and holding the environment fixed. Negative
+        values mean that the interactions with the environment are unfavorable overall.
+
+        ``None`` without an external term, i.e. before :meth:`evaluate`; while a term that mixes internal and external
+        energies is present, e.g. after :meth:`RotamerEnsemble.minimize`; once rotamers were removed while such a term
+        was present, since their external energy is unknown, even after :meth:`evaluate`, until ``prior_weights`` are
+        assigned again; and for an ensemble without rotamers. Values are only comparable between ensembles that use
+        the same ``energy_func``, ``temp`` and ``clash_radius``."""
+        kinds = {kind for kind, _ in self._energies.values()}
+        if (MIXED in kinds or EXTERNAL not in kinds or np.isnan(self._trimmed_external).any()
+                or len(self._prior_weights) == 0):
+            return None
+
+        with np.errstate(divide='ignore'):
+            log_trimmed_free = np.log(self._trimmed_prior) - self._trimmed_internal / self._rt
+        log_trimmed_site = log_trimmed_free - self._trimmed_external / self._rt
+        log_free = np.concatenate([self._log_weights((INTERNAL,)), log_trimmed_free])
+        log_site = np.concatenate([self._log_weights(), log_trimmed_site])
+        return float(logsumexp(log_site) - logsumexp(log_free))
 
     @property
     def partition(self):
         """Ratio of the partition function of the label at its site to that of the free label, ``exp(log_partition)``,
-        or ``None`` if clashes have not been evaluated. It underflows to 0 when the interactions with the environment
-        are extremely unfavorable; use ``log_partition`` in that case."""
-        if self.log_partition is None:
-            return None
-        return float(np.exp(self.log_partition))
+        or ``None`` if ``log_partition`` is ``None``. It underflows to 0 when the interactions with the environment are
+        extremely unfavorable; use ``log_partition`` in that case."""
+        log_partition = self.log_partition
+        return None if log_partition is None else float(np.exp(log_partition))
 
-    def _reweight_from_free_label(self, energies):
-        """Set ``weights`` and ``log_partition`` from external energies, relative to the weights of the free label.
+    @property
+    def _rt(self):
+        from .scoring import GAS_CONST  # scoring imports this module
 
-        The free-label weights are captured on the first evaluation after :meth:`_reset_free_label`, e.g. after
-        ``weights`` were assigned, so evaluating again, e.g. after the protein has moved, does not count external
-        energies twice. Rotamers trimmed since the capture contribute nothing to the partition function at the site.
+        return GAS_CONST * self.temp
 
-        Parameters
-        ----------
-        energies : numpy.ndarray
-            External energy of each rotamer, in kcal/mol.
-        """
-        from .scoring import reweight_rotamers  # scoring imports this module
+    def _energy_sum(self, kinds=(INTERNAL, EXTERNAL, MIXED)):
+        """Sum of the energy terms of the given kinds for each rotamer."""
+        total = np.zeros(len(self._prior_weights))
+        for kind, values in self._energies.values():
+            if kind in kinds:
+                total = total + values
+        return total
 
-        if np.size(energies) != np.size(self.weights):
-            raise ValueError(
-                f'The ensemble has {np.size(energies)} rotamers but {np.size(self.weights)} weights. Assign `weights` '
-                f'with one weight per rotamer.'
-            )
-        if self._free_label_weights() is None:
-            self._free_weights = self.weights / self.weights.sum()
+    def _log_weights(self, kinds=(INTERNAL, EXTERNAL, MIXED)):
+        """Unnormalized log weights from the prior weights and the energy terms of the given kinds."""
+        with np.errstate(divide='ignore'):
+            log_prior = np.log(self._prior_weights)
+        return log_prior - self._energy_sum(kinds) / self._rt
 
-        weights, log_z = reweight_rotamers(energies, self.temp, self._free_weights, log_partition=True)
-        self._set_weights(weights)
-        # log_z is relative to the remaining free weights; the reference is the full free label, which summed to 1.
-        self.log_partition = log_z + float(np.log(self._free_weights.sum()))
-
-    def _reset_free_label(self):
-        """Declare the current weights to be those of the free label, e.g. after they were assigned or changed by a
-        minimization without the environment. Clears ``log_partition`` until the next evaluation."""
-        self._free_weights = None
-        self.log_partition = None
-
-    def _free_label_weights(self):
-        """Captured weights of the free label for the current rotamers, or ``None`` if none have been captured, i.e.
-        the current weights are those of the free label."""
-        return self._check_stored_weights(self._free_weights, 'free-label')
-
-    def _check_stored_weights(self, stored, kind):
-        """Return weights stored for the current rotamers, raising if they no longer match them.
-
-        Assigning ``weights`` resets the stored weights and trimming trims them, so a mismatch means the weights were
-        changed without either, which is a bug. Discarding the stored weights would instead take the current weights as
-        the reference, which can count external energies or minimization scores twice.
+    def _set_energy(self, name, values, kind):
+        """Set the energy term ``name`` of the given kind, replacing any previous value.
 
         Parameters
         ----------
-        stored : numpy.ndarray or None
-            Weights stored for the current rotamers, or ``None`` if none are stored.
+        name : str
+            Name of the term, e.g. ``'clash'``.
+        values : ArrayLike
+            Energy of each rotamer, in kcal/mol.
         kind : str
-            Which weights these are, for the error message.
-
-        Returns
-        -------
-        stored : numpy.ndarray or None
-            ``stored``, unchanged.
+            ``INTERNAL``, ``EXTERNAL`` or ``MIXED``.
         """
-        if stored is not None and len(stored) != len(self.weights):
-            raise RuntimeError(
-                f'The stored {kind} weights are for {len(stored)} rotamers, but the ensemble has {len(self.weights)} '
-                f'weights. Assign `weights` to set new weights for the ensemble.'
+        values = np.array(values, dtype=float).reshape(-1)
+        if len(values) != len(self._prior_weights):
+            raise ValueError(
+                f'The ensemble has {len(self._prior_weights)} rotamers but {len(values)} {name} energies.'
             )
-        return stored
 
-    def _trim_free_label(self, keep_idx):
-        """Keep the captured free-label weights of the rotamers at ``keep_idx``; call before trimming ``weights``."""
-        if self._free_label_weights() is not None:
-            self._free_weights = self._free_weights[keep_idx]
+        # The dict is replaced rather than changed in place: shallow copies of the ensemble, e.g. from copy.copy,
+        # share it, and must not change each other's weights.
+        previous = self._energies
+        self._energies = {**previous, name: (kind, values)}
+        if len(values) > 0 and np.all(np.isneginf(self._log_weights())):
+            self._energies = previous
+            raise ValueError(
+                f'With the {name} energies, no rotamer of the ensemble has a nonzero weight, e.g. because all have '
+                f'infinite energies.'
+            )
+        self._weights_changed()
+
+    def _clear_energy(self, *names):
+        """Remove the energy terms ``names`` that are present."""
+        # Replaced rather than changed in place, as in _set_energy
+        self._energies = {name: term for name, term in self._energies.items() if name not in names}
+        self._weights_changed()
+
+    def _trim_weights(self, keep_idx):
+        """Keep the prior weights and energy terms of the rotamers at ``keep_idx``.
+
+        The prior weights and energies of the removed rotamers are kept for ``log_partition``. Their external energy is
+        infinite, i.e. they contribute nothing at the site, if there is no external term, and unknown (NaN) if there is
+        a mixed one, which leaves ``log_partition`` undefined until new prior weights are assigned."""
+        keep_idx = np.atleast_1d(np.asarray(keep_idx))
+        removed = np.ones(len(self._prior_weights), dtype=bool)
+        removed[keep_idx] = False
+
+        self._trimmed_prior = np.concatenate([self._trimmed_prior, self._prior_weights[removed]])
+        self._trimmed_internal = np.concatenate([self._trimmed_internal, self._energy_sum((INTERNAL,))[removed]])
+        kinds = {kind for kind, _ in self._energies.values()}
+        if MIXED in kinds:
+            # Removed for a score that mixes internal and external energies: their external energy is unknown, and
+            # neither leaving them out nor counting them as infinite gives the partition function at the site.
+            removed_external = np.full(removed.sum(), np.nan)
+        elif EXTERNAL in kinds:
+            removed_external = self._energy_sum((EXTERNAL,))[removed]
+        else:
+            removed_external = np.full(removed.sum(), np.inf)
+        self._trimmed_external = np.concatenate([self._trimmed_external, removed_external])
+        self._prior_weights = self._prior_weights[keep_idx]
+        self._energies = {name: (kind, values[keep_idx]) for name, (kind, values) in self._energies.items()}
+        self._weights_changed()
+
+    def _weights_changed(self):
+        """Called after the prior weights, energy terms or rotamers change, e.g. to update sub-ensembles."""
 
     def __str__(self):
         return (

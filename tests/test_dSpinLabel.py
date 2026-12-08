@@ -257,10 +257,12 @@ def _minimized_weights(dSL, base_weights):
 def test_minimize_again_does_not_double_count(eval_clash):
     dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False, eval_clash=eval_clash)
     lib_weights = dSL.RE1._weights.copy()
-    np.testing.assert_allclose(dSL._premin_weights, lib_weights, rtol=1e-12)
+    np.testing.assert_allclose(dSL.prior_weights, lib_weights, rtol=1e-12)
+    assert ('clash' in dSL.energies) == eval_clash
 
-    # Minimizing again reweights the library weights, not the minimized weights or those with external energies
+    # Minimizing again replaces the minimization term and removes the clash term of the previous conformations
     dSL.minimize()
+    assert set(dSL.energies) == {'minimization'}
     assert dSL.partition is None
     np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, lib_weights), rtol=1e-10)
 
@@ -272,31 +274,40 @@ def test_minimize_after_trim():
     dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC')
     assert len(dSL) < len(dSL.RE1._weights)
 
-    # The weights from before minimization are trimmed along with the ensemble
-    premin_weights = dSL._premin_weights.copy()
-    assert len(premin_weights) == len(dSL)
+    # The prior weights are trimmed along with the ensemble
+    prior_weights = dSL.prior_weights.copy()
+    assert len(prior_weights) == len(dSL)
     dSL.minimize()
-    np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, premin_weights), rtol=1e-10)
+    np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, prior_weights), rtol=1e-10)
 
 
-def test_assigned_weights_reset_references():
-    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False, eval_clash=False)
+def test_subunits_carry_weights():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC')
+    for sub in (dSL.RE1, dSL.RE2):
+        assert len(sub) == len(dSL)
+        np.testing.assert_allclose(sub.weights, dSL.weights, rtol=1e-12)
+        assert sub.energies == {}
+
+
+def test_assigned_prior_weights_reset_energies():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False)
     weights = np.random.default_rng(0).uniform(0.1, 1, len(dSL))
     weights /= weights.sum()
 
-    # Assigned weights are the reference for the next minimization and evaluation, and set on both subunits
-    dSL.weights = weights
-    assert dSL._premin_weights is None and dSL._free_weights is None
-    np.testing.assert_array_equal(dSL.RE2.weights, weights)
+    # Assigned prior weights are the reference for the next minimization and evaluation, and carried by the subunits
+    dSL.prior_weights = weights
+    assert dSL.energies == {}
+    np.testing.assert_allclose(dSL.RE2.weights, weights, rtol=1e-12)
     dSL.minimize()
     np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, weights), rtol=1e-10)
+    np.testing.assert_allclose(dSL.RE1.weights, dSL.weights, rtol=1e-12)
 
 
-def test_mismatched_premin_weights_raise():
-    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False, eval_clash=False)
-    dSL._premin_weights = dSL._premin_weights[:-1]
-    with pytest.raises(RuntimeError, match='pre-minimization weights'):
-        dSL.minimize()
+def test_rot_clash_energy():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False)
+    np.testing.assert_array_equal(dSL.rot_clash_energy, dSL.energies['clash'])
+    dSL.minimize()
+    assert not hasattr(dSL, 'rot_clash_energy')
 
 
 def test_evaluate_after_minimize_uses_minimized_weights():

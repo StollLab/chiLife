@@ -172,8 +172,7 @@ class SpinLabel(RotamerEnsemble, FreeRadical):
             prelib._dihedrals = np.array([[]])
 
         prelib._coords = coords
-        prelib.weights = np.ones(len(coords))
-        prelib.weights /= prelib.weights.sum()
+        prelib.prior_weights = np.ones(len(coords))
         return prelib
 
 

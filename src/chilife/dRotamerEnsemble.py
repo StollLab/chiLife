@@ -139,8 +139,9 @@ class dRotamerEnsemble(Ensemble):
     backbone_atoms = ["H", "N", "CA", "HA", "C", "O"]
 
     # Weights before the first minimization, normalized to sum to 1 when captured and trimmed along with the ensemble,
-    # so that minimizing again does not apply the minimization scores twice. ``None`` until the first minimization;
-    # a class-level default so that ensembles unpickled from versions without this attribute have it.
+    # so that minimizing again does not apply the minimization scores twice. ``None`` until the first minimization and
+    # after ``weights`` are assigned; a class-level default so that ensembles unpickled from versions without this
+    # attribute have it.
     _premin_weights = None
 
     def __init__(self, res, sites, protein=None, chain=None, rotlib=None, **kwargs):
@@ -197,13 +198,22 @@ class dRotamerEnsemble(Ensemble):
 
     @property
     def weights(self):
-        """Array of the fractions of rotamer populations for each rotamer in the library."""
+        """Array of the fractions of rotamer populations for each rotamer in the library.
+
+        Assigning ``weights`` declares them to be the weights of the free label, as for
+        :py:attr:`RotamerEnsemble.weights`, and the reference for the next :meth:`minimize`."""
         return self.RE1.weights
 
     @weights.setter
     def weights(self, value):
-        self.RE1.weights = value
-        self.RE2.weights = value
+        self._set_weights(value)
+        self._reset_free_label()
+        self._premin_weights = None
+
+    def _set_weights(self, value):
+        """Set ``weights`` of both subunits without changing the stored reference weights."""
+        self.RE1._set_weights(value)
+        self.RE2._set_weights(value)
 
     @property
     def coords(self):
@@ -608,8 +618,8 @@ class dRotamerEnsemble(Ensemble):
             free_weights = self._free_label_weights()
             base_weights = self.weights if free_weights is None else free_weights
             premin_weights = self._premin_weights = base_weights / base_weights.sum()
-        self.weights = premin_weights * np.exp(-scores / (scoring.GAS_CONST * self.temp) / np.exp(-scores).sum())
-        self.weights /= self.weights.sum()
+        weights = premin_weights * np.exp(-scores / (scoring.GAS_CONST * self.temp) / np.exp(-scores).sum())
+        self._set_weights(weights / weights.sum())
         # Minimization includes no external energies, so the minimized weights become those of the free label.
         self._reset_free_label()
 

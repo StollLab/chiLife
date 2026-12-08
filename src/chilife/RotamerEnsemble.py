@@ -158,6 +158,8 @@ class RotamerEnsemble(Ensemble):
             self.alignment_method = alignment_methods[self.alignment_method]
 
         lib = self.get_lib(rotlib)
+        # ``weights`` is a property, which an entry in ``__dict__`` would not set
+        self.weights = lib.pop('weights')
         self.__dict__.update(lib)
         self._weights = self.weights / self.weights.sum()
 
@@ -436,7 +438,6 @@ class RotamerEnsemble(Ensemble):
 
             # Draw samples
             self._coords, self.weights, self.internal_coords = self.sample(self._sample_size, off_rotamer=~mask, return_dihedrals=True)
-            self._reset_free_label()
 
             dihedrals = self.internal_coords.get_dihedral(1, self.dihedral_atoms, all_frames=True)
             self._dihedrals = np.rad2deg(dihedrals)
@@ -447,7 +448,6 @@ class RotamerEnsemble(Ensemble):
             self._dihedrals = self._lib_dihedrals.copy()
             self.internal_coords = self._lib_IC
             self.weights = self._weights.copy()
-            self._reset_free_label()
 
         if self.protein is not None:
             self.protein_setup()
@@ -904,8 +904,8 @@ class RotamerEnsemble(Ensemble):
         # The score includes external energies, so start from the free label and keep it for later evaluations.
         if self._free_label_weights() is None:
             self._free_weights = self.weights / self.weights.sum()
-        self.weights = self._free_weights * np.exp(-scores / (GAS_CONST * self.temp) / np.exp(-scores).sum())
-        self.weights /= self.weights.sum()
+        weights = self._free_weights * np.exp(-scores / (GAS_CONST * self.temp) / np.exp(-scores).sum())
+        self._set_weights(weights / weights.sum())
         self.log_partition = None
         if self._do_trim:
             self.trim_rotamers()
@@ -1007,12 +1007,12 @@ class RotamerEnsemble(Ensemble):
         self._coords = self._coords[keep_idx]
         self._dihedrals = self._dihedrals[keep_idx]
         self._trim_free_label(keep_idx)
-        self.weights = self.weights[keep_idx]
+        weights = self.weights[keep_idx]
         if self.atom_energies is not None:
             self.atom_energies = self.atom_energies[keep_idx]
 
-        # normalize weights
-        self.weights /= self.weights.sum()
+        # normalize weights, keeping the free label for later evaluations
+        self._set_weights(weights / weights.sum())
 
     @property
     def centroid(self):
@@ -1251,9 +1251,7 @@ class RotamerEnsemble(Ensemble):
         self._dihedrals = np.rad2deg([ic.get_dihedral(1, self.dihedral_atoms) for ic in self.internal_coords])
 
         # Apply uniform weights, which become those of the free label
-        self.weights = np.ones(len(self._dihedrals))
-        self.weights /= self.weights.sum()
-        self._reset_free_label()
+        self.weights = np.ones(len(self._dihedrals)) / len(self._dihedrals)
         self.atom_energies = None  # from the previous rotamers
 
     @property
@@ -1274,10 +1272,8 @@ class RotamerEnsemble(Ensemble):
                           'of the first rotamer in the library effectively removing stereo-isomers from the ensemble. It '
                           'will also set all weights to .')
 
-            # Apply uniform weights
-            self.weights = np.ones(len(dihedrals))
-            self.weights /= self.weights.sum()
-            self._reset_free_label()
+            # Apply uniform weights, which become those of the free label
+            self.weights = np.ones(len(dihedrals)) / len(dihedrals)
             self.atom_energies = None  # from the previous rotamers
             idxs = [0 for _ in range(len(dihedrals))]
         else:

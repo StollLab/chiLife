@@ -279,6 +279,19 @@ def test_minimize_after_trim():
     np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, premin_weights), rtol=1e-10)
 
 
+def test_assigned_weights_reset_references():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False, eval_clash=False)
+    weights = np.random.default_rng(0).uniform(0.1, 1, len(dSL))
+    weights /= weights.sum()
+
+    # Assigned weights are the reference for the next minimization and evaluation, and set on both subunits
+    dSL.weights = weights
+    assert dSL._premin_weights is None and dSL._free_weights is None
+    np.testing.assert_array_equal(dSL.RE2.weights, weights)
+    dSL.minimize()
+    np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, weights), rtol=1e-10)
+
+
 def test_mismatched_premin_weights_raise():
     dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False, eval_clash=False)
     dSL._premin_weights = dSL._premin_weights[:-1]

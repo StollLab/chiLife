@@ -689,12 +689,59 @@ def test_trim_after_rotamers_replaced():
     assert len(SL) == 10
 
 
+def test_assigned_weights_become_free_label():
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    assert SL.partition is not None
+
+    # Weights assigned after an evaluation are the reference for the next one, not discarded by it
+    weights = np.random.default_rng(0).uniform(0.1, 1, len(SL))
+    SL.weights = weights
+    assert SL.partition is None
+    SL.evaluate()
+    energies = SL.energy_func(SL)
+    expected, _ = chilife.scoring.reweight_rotamers(energies, SL.temp, weights / weights.sum())
+    np.testing.assert_allclose(SL.weights, expected, rtol=1e-10)
+    np.testing.assert_allclose(SL.log_partition, _log_partition(weights, energies, SL.temp), rtol=1e-10)
+
+    # In-place normalization goes through the setter as well
+    SL.weights /= 2
+    assert SL.partition is None
+
+    # Weights that do not match the rotamers are reported as such
+    SL.weights = np.full(len(SL) + 1, 1 / (len(SL) + 1))
+    with pytest.raises(ValueError, match='rotamers but'):
+        SL.evaluate()
+
+
+def test_trim_keeps_free_label():
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    free_weights = SL._free_weights.copy()
+    SL.trim_rotamers(keep_idx=np.arange(5))
+    np.testing.assert_array_equal(SL._free_weights, free_weights[:5])
+    assert SL.partition is not None
+
+
+def test_legacy_pickle_state():
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+
+    # State as pickled before ``weights`` and ``partition`` were properties
+    state = {k: v for k, v in SL.__dict__.items() if k not in ('_current_weights', '_free_weights', 'log_partition')}
+    state['weights'] = SL.weights.copy()
+    state['partition'] = 1
+    old = chilife.SpinLabel.__new__(chilife.SpinLabel)
+    old.__setstate__(state)
+
+    np.testing.assert_array_equal(old.weights, SL.weights)
+    assert old.partition is None
+    assert 'weights' not in old.__dict__ and 'partition' not in old.__dict__
+
+
 def test_mismatched_free_label_weights_raise():
     SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
     assert SL._free_label_weights() is not None
 
     # Stored free-label weights that no longer match the rotamers are not silently replaced by the current weights
-    SL.weights = np.full(len(SL) + 1, 1 / (len(SL) + 1))
+    SL._free_weights = SL._free_weights[:-1]
     with pytest.raises(RuntimeError, match='free-label weights'):
         SL.evaluate()
     with pytest.raises(RuntimeError, match='free-label weights'):

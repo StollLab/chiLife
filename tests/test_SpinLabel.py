@@ -109,8 +109,16 @@ def test_minimize():
 
     r = np.linspace(15, 80, 256)
     P = chilife.distance_distribution(SL1, SL2, r)
-    assert abs(np.max(P) - 0.2506982524886174) <= 1e-2
-    assert np.argmax(P) == 63
+
+    # The relaxations at the site end in different local minima for changes of the start of order 1e-9 rad, as between
+    # platforms, and the few rotamers that keep a weight make the height and position of the peak vary (max(P) from
+    # 0.235 to 0.283). The mean and width of the distribution are stable, and differ from those without minimization
+    # (29.6 and 1.5 Angstrom with clash evaluation only).
+    P = P / P.sum()
+    mean = r @ P
+    width = np.sqrt((r - mean) ** 2 @ P)
+    assert abs(mean - 30.37) <= 0.4
+    assert abs(width - 1.76) <= 0.2
 
 
 def test_spin_center_array_dim():

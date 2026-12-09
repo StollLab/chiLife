@@ -2,10 +2,12 @@ from abc import abstractmethod
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
+from scipy.special import logsumexp
 from numba import njit
 import MDAnalysis as mda
 
 from .base_classes import Ensemble
+from .globals import KCAL2J, BOLTZ_CONST, AVOGADRO_CONST, GAS_CONST
 
 
 from .MolSys import MolSys, MolecularSystemBase
@@ -198,7 +200,7 @@ def get_lj_attr(r, rmin, eps, forgive=0.9, floor=-2):
     return lj_energy
 
 
-def reweight_rotamers(energies, temp, weights):
+def reweight_rotamers(energies, temp, weights, log_partition=False):
     """Adjust rotamer population weights based on external energies (from clash evaluations).
 
     Parameters
@@ -209,25 +211,33 @@ def reweight_rotamers(energies, temp, weights):
         Temperature, in kelvin
     weights : numpy.ndarray
         Current weights of rotamers
-    return_partition : bool
-        If True, return the value of the partition function an additional argument; see below
+    log_partition : bool
+        If True, return the natural logarithm of the ratio of partition functions instead of the ratio itself.
+        Defaults to False.
 
     Returns
     -------
     new_weights : numpy.ndarray
-        Adjusted weights
-    partition : float (optional)
-        The partition function relative to the free label. A small partition function suggests the interactions with
-        neighboring atoms are unfavorable while a large partition function suggests the opposite.
+        Adjusted weights, normalized to sum to 1.
+    partition : float
+        Ratio of the partition function with the external energies to that without them,
+        ``sum_i(w_i * exp(-E_i / RT)) / sum_i(w_i)``, or its natural logarithm if ``log_partition`` is True. When
+        ``weights`` are the weights of the free label, this is the ratio of the partition function of the label at its
+        site to that of the free label, and ``-RT`` times its logarithm is the free energy change from placing the
+        label into its environment. A ratio below 1 means that the interactions with neighboring atoms are
+        unfavorable overall, above 1 that they are favorable. The ratio underflows to 0 when every rotamer is
+        extremely unfavorable (above roughly 440 kcal/mol at 298 K); its logarithm and ``new_weights`` stay finite in
+        that case.
     """
 
-    probabilities = np.exp(-energies / (GAS_CONST * temp))
-    p = probabilities * weights
-    p_sum = np.sum(p)
-    new_weights = p/p_sum
-    partition = p_sum / weights.sum()
+    # Work in log space so that large energies do not underflow the Boltzmann factors to 0, which would make every
+    # weight NaN (0/0). logsumexp scales by the largest term, so the new weights stay finite as long as the energies are.
+    log_boltzmann = -np.asarray(energies) / (GAS_CONST * temp)
+    log_p_sum = logsumexp(log_boltzmann, b=weights)
+    new_weights = weights * np.exp(log_boltzmann - log_p_sum)
+    log_z = float(log_p_sum - np.log(np.sum(weights)))
 
-    return new_weights, partition
+    return new_weights, (log_z if log_partition else np.exp(log_z))
 
 
 def join_geom(a, b, flat=False):
@@ -523,8 +533,3 @@ class ljEnergyFunc(EnergyFunc):
             system.atom_energies = E.sum(axis=2)
 
         return E.sum(axis=(1, 2))
-
-KCAL2J = 4.184e3  # conversion factor form kcal to J (exact)
-BOLTZ_CONST = 1.380649e-23  # Boltzmann constant, J K^-1 (exact)
-AVOGADRO_CONST = 6.02214076e23  # Avogadro constant, mol^-1 (exact)
-GAS_CONST = BOLTZ_CONST*AVOGADRO_CONST/KCAL2J  # molar gas constant, kcal mol^1 K^-1

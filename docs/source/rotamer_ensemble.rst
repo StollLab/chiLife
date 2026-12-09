@@ -12,6 +12,7 @@ acids.
 
 .. autoclass:: chilife.RotamerEnsemble
     :members:
+    :inherited-members:
     :exclude-members: backbone
 
 SpinLabel
@@ -33,6 +34,7 @@ amino acids whether they are spin labels or other bifunctional non-canonical ami
 
 .. autoclass:: chilife.dRotamerEnsemble
     :members:
+    :inherited-members:
 
 
 dSpinLabel
@@ -54,6 +56,7 @@ off a protein or nucleic acid chain, must be treated very differently than other
 
 .. autoclass:: chilife.LigandEnsemble
     :members:
+    :inherited-members:
 
 
 SpinLigand

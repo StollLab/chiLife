@@ -178,6 +178,5 @@ class FluorLabel(RotamerEnsemble):
             [IC.get_dihedral(1, prelib.dihedral_atoms) for IC in prelib.internal_coords]
         )
         prelib._coords = coords
-        prelib.weights = np.ones(len(coords))
-        prelib.weights /= prelib.weights.sum()
+        prelib.prior_weights = np.ones(len(coords))
         return prelib

@@ -1,7 +1,6 @@
 import igraph as ig
 from copy import deepcopy
 from itertools import combinations
-import logging
 import warnings
 import inspect
 from functools import partial
@@ -19,7 +18,7 @@ import chilife.scoring as scoring
 from chilife.protein_utils import make_mda_uni
 from .MolSysIC import MolSysIC
 from .Topology import get_non_bonded_pairs
-from .base_classes import Ensemble
+from .base_classes import Ensemble, _dihedral_deviation_norm
 
 class dRotamerEnsemble(Ensemble):
     """Create new dRotamerEnsemble object.
@@ -117,6 +116,35 @@ class dRotamerEnsemble(Ensemble):
             Monofunctional ensemble subunit attached to the first site.
         RE2 : RotamerEnsemble
             Monofunctional ensemble subunit attached to the second site.
+        weights : numpy.ndarray
+            Population of each rotamer, ``prior_weights * exp(-(internal_energy + external_energy) / RT)``,
+            normalized to sum to 1. Read-only; derived on each access. The subunits ``RE1`` and ``RE2`` carry them as
+            their prior weights.
+        prior_weights : numpy.ndarray
+            Weights of the rotamers without energy terms: those of the rotamer library, or as assigned.
+        internal_energy : numpy.ndarray or None
+            Energy of the conformations of the free label, in kcal/mol, set by :meth:`minimize`, which runs without
+            the environment. See there for its components.
+        external_energy : numpy.ndarray or None
+            Interactions of the rotamers with the environment from ``energy_func``, in kcal/mol, set by
+            :meth:`evaluate`.
+        strain_energy : None
+            Bifunctional ensembles have no strain term: their minimization runs without the environment.
+        rotamer_scores : numpy.ndarray or None
+            Read-only alias of ``internal_energy``.
+        cap_MSDs : numpy.ndarray or None
+            Mean distance, in Å, between the corresponding cap atoms of the two subunits of each rotamer after
+            :meth:`minimize`. Despite the name, it is not squared.
+        torsion_deviations : numpy.ndarray or None
+            Norm of the dihedral deviation of each rotamer from its conformation before the first :meth:`minimize`,
+            in radians.
+        log_partition : float or None
+            Natural logarithm of the ratio of the partition function of the label at its sites to that of the free
+            label. The free label includes ``internal_energy``. ``None`` if the external energies have not been
+            evaluated, i.e. when there is no protein or ``eval_clash=False``. See :py:attr:`Ensemble.log_partition`.
+        partition : float or None
+            The ratio of partition functions itself, ``exp(log_partition)``, or ``None`` if ``log_partition`` is
+            ``None``. Underflows to 0 when the interactions with the environment are extremely unfavorable.
     """
 
 
@@ -138,6 +166,7 @@ class dRotamerEnsemble(Ensemble):
 
         self.get_lib(rotlib)
         self.create_ensembles()
+        self.prior_weights = self.RE1.prior_weights
 
         self.RE1.backbone_to_site()
         self.RE2.backbone_to_site()
@@ -174,21 +203,55 @@ class dRotamerEnsemble(Ensemble):
         self.protein_setup()
         self.sub_labels = (self.RE1, self.RE2)
 
-    @property
-    def weights(self):
-        """Array of the fractions of rotamer populations for each rotamer in the library."""
-        return self.RE1.weights
+    def _weights_changed(self):
+        # The subunits carry the weights of the bifunctional label as their prior weights, e.g. for saving them
+        if 'RE2' in self.__dict__:
+            weights = self.weights
+            self.RE1.prior_weights = weights
+            self.RE2.prior_weights = weights
 
-    @weights.setter
-    def weights(self, value):
-        self.RE1.weights = value
-        self.RE2.weights = value
+    def _start_new_description(self):
+        super()._start_new_description()
+        # Derived from the previous minimization
+        self.cap_MSDs = None
+        self.torsion_deviations = None
+        # The reference of the torsion penalty belongs to the previous conformations
+        self._ref_dihedrals = None
+
+    @property
+    def rot_clash_energy(self):
+        """Energies of interaction of the rotamers with the environment, ``external_energy``. Raises
+        ``AttributeError`` if they have not been evaluated."""
+        if self._energy_external is None:
+            raise AttributeError("The clashes of the ensemble have not been evaluated.")
+        return self.external_energy
+
+    @property
+    def rotamer_scores(self):
+        """Read-only alias of ``internal_energy``, the energies of the minimized rotamers of the free label."""
+        return self.internal_energy
+
+    def _combined_coords(self, coords1, coords2):
+        """Coordinates of the bifunctional label from those of its subunits, for one rotamer or a stack of them: the
+        atoms of each subunit outside the cap, then the cap atoms at the mean of the two subunits."""
+        ovlp = (coords1[..., self.cst_idx1, :] + coords2[..., self.cst_idx2, :]) / 2
+        return np.concatenate([coords1[..., self.rl1mask, :], coords2[..., self.rl2mask, :], ovlp], axis=-2)
+
+    def _rotamer_dihedrals(self, ic1, ic2):
+        """Mobile dihedrals of one rotamer, those of ``RE1`` then those of ``RE2``, in radians."""
+        return np.concatenate([ic1.get_dihedral(1, self.RE1.dihedral_atoms),
+                               ic2.get_dihedral(1, self.RE2.dihedral_atoms)])
+
+    def _restraint_energy(self, cap1, cap2):
+        """Closure restraint, in kcal/mol: ``restraint_weight`` times the mean squared distance between the
+        corresponding cap atoms of the two subunits, of one rotamer or of each in a stack of them."""
+        sq_dist = ((cap1 - cap2) ** 2).sum(axis=-1)
+        return self.restraint_weight * sq_dist.mean(axis=-1)
 
     @property
     def coords(self):
         """The 3D cartesian coordinates of each atom of each rotamer in the library."""
-        ovlp = (self.RE1.coords[:, self.cst_idx1] + self.RE2.coords[:, self.cst_idx2]) / 2
-        return np.concatenate([self.RE1._coords[:, self.rl1mask], self.RE2._coords[:, self.rl2mask], ovlp], axis=1)
+        return self._combined_coords(self.RE1._coords, self.RE2._coords)
 
     @coords.setter
     def coords(self, value):
@@ -201,6 +264,9 @@ class dRotamerEnsemble(Ensemble):
         self.RE2._coords[:, self.rl2mask] = value[:, len(self.rl1mask):len(self.rl1mask) + len(self.rl2mask)]
         self.RE1._coords[:, self.cst_idx1] = value[:, len(self.rl1mask) + len(self.rl2mask):]
         self.RE2._coords[:, self.cst_idx2] = value[:, len(self.rl1mask) + len(self.rl2mask):]
+
+        # New conformations: the prior weights still apply, but no energy term does
+        self._start_new_description()
 
     @property
     def _lib_coords(self):
@@ -344,6 +410,9 @@ class dRotamerEnsemble(Ensemble):
         self._bonds = all_pairs - self._non_bonded
 
     def protein_setup(self):
+        # Recomputed below if clashes are evaluated
+        self._clear_external()
+
         if isinstance(self.protein, (mda.AtomGroup, mda.Universe)):
             if not hasattr(self.protein.universe._topology, "altLocs"):
                 self.protein.universe.add_TopologyAttr('altLocs', np.full(len(self.protein.universe.atoms), ""))
@@ -535,12 +604,39 @@ class dRotamerEnsemble(Ensemble):
         if not name.endswith(".pdb"):
             name += ".pdb"
 
+        # The weights follow ``temp``, so update those of the subunits
+        self._weights_changed()
         io.save(name, self.RE1, self.RE2)
 
     def minimize(self, callback=None):
         """
-        Minimize rotamers in dihedral space in the current context. Performed by default unless the ``minimize=False``
-        keyword argument is used during construction. Note that the minimization method is controlled by the
+        Minimize rotamers in dihedral space without the environment and weight them with their internal energies.
+        Performed by default unless the ``minimize=False`` keyword argument is used during construction. The
+        minimization method is controlled by ``min_method``.
+
+        Each rotamer is optimized for its own Lennard-Jones energy plus a closure restraint that joins the caps of the
+        two subunits. Its ``internal_energy`` (see :py:class:`Ensemble`), in kcal/mol, is then the sum of
+
+        * the Lennard-Jones energy of the label with itself, a physical energy;
+        * the closure restraint, ``restraint_weight`` times the mean *squared* distance between the corresponding
+          cap atoms of the two subunits (``cap_MSDs`` holds the mean distance, in Å, not squared);
+        * the torsion penalty, ``torsion_weight * ||Δχ||``, where ``Δχ`` is the deviation of the dihedrals, in
+          radians, from the conformation before the first minimization (``torsion_deviations``). Minimizing again
+          measures it from the same reference conformations, so it is neither reset nor accumulated.
+
+        The closure restraint and the torsion penalty are not physical energies, but they are in kcal/mol and rescale
+        with ``temp`` like the other terms. All three are evaluated at the minimized conformations, before the
+        backbone atoms are moved to the site.
+
+        **The minimizer and the weights use different energies.** The objective is the Lennard-Jones energy plus the
+        closure restraint; the torsion penalty is added after the optimization, so it does not shape the
+        conformations.
+
+        The minimization runs without the environment, so the internal energies define the free label, the reference
+        of ``log_partition``. Minimizing therefore starts a new description of the ensemble, keeping only the
+        reference of the torsion penalty: it removes all energy terms, including the external energies of
+        :meth:`evaluate`, and the records of rotamers trimmed before. If the trimmed rotamers would have been
+        favorable for the free label, ``log_partition`` comes out too high.
 
         Parameters
         ----------
@@ -549,12 +645,25 @@ class dRotamerEnsemble(Ensemble):
             `scipy documentation <https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize.html>`_
             for details.
         """
+        # Iterating over internal coordinates steps one object through the frames, so pairs are used as they come
+        def rotamer_ics():
+            return zip(self.RE1.internal_coords, self.RE2.internal_coords)
 
-        scores = [self._min_one(i, ic1, ic2, callback=callback) for i, (ic1, ic2) in
-                  enumerate(zip(self.RE1.internal_coords, self.RE2.internal_coords))]
+        ref = self._ref_dihedrals
+        if ref is None:
+            # First minimization: the conformations before it are the reference of the torsion penalty
+            ref = np.array([self._rotamer_dihedrals(ic1, ic2) for ic1, ic2 in rotamer_ics()])
 
-        scores = np.asarray(scores)
-        SSEs = np.linalg.norm(self.RE1.coords[:, self.cst_idx1] - self.RE2.coords[:, self.cst_idx2], axis=2).sum(axis=1)
+        # A new minimization defines a new free label
+        self._start_new_description()
+        self._ref_dihedrals = ref
+
+        dihedrals = np.array([self._min_one(i, ic1, ic2, callback=callback)
+                              for i, (ic1, ic2) in enumerate(rotamer_ics())])
+        tors = _dihedral_deviation_norm(dihedrals, ref)
+
+        cap1, cap2 = self.RE1._coords[:, self.cst_idx1], self.RE2._coords[:, self.cst_idx2]
+        SSEs = np.linalg.norm(cap1 - cap2, axis=2).sum(axis=1)
         MSD = SSEs / len(self.csts)
         MSDmin = MSD.min()
 
@@ -566,18 +675,21 @@ class dRotamerEnsemble(Ensemble):
             raise RuntimeError(f'chiLife was unable to connect residues {self.site1} and {self.site2} with {self.res}. '
                                f'Please double check that this is the intended labeling site. It is likely that these '
                                f'sites are too far apart.')
+
+        # Evaluated at the minimized conformations, before the backbone atoms are moved, as in the objective
+        lj = self._lj_energy(self._combined_coords(self.RE1._coords, self.RE2._coords))
+        restraint = self._restraint_energy(cap1, cap2)
+
         self.cap_MSDs = MSD
+        self.torsion_deviations = tors
         self.RE1.backbone_to_site()
         self.RE2.backbone_to_site()
-        self.score_base = scores.min()
-        scores -= scores.min()
-        self.rotamer_scores = scores + self.score_base
-        self.weights *= np.exp(-scores / (scoring.GAS_CONST * self.temp) / np.exp(-scores).sum())
-        self.weights /= self.weights.sum()
+        self._set_energy('internal', lj + restraint + self.torsion_weight * tors)
 
     def _objective(self, dihedrals, ic1, ic2):
         """
-        Objective function to optimize for each rotamer in the ensemble.
+        Objective function to optimize for each rotamer in the ensemble: the label's own Lennard-Jones energy plus the
+        closure restraint.
 
         Parameters
         ----------
@@ -599,21 +711,8 @@ class dRotamerEnsemble(Ensemble):
         ic2.set_dihedral(dihedrals[-len(self.RE2.dihedral_atoms):], 1, self.RE2.dihedral_atoms)
         coords2 = ic2.to_cartesian()[self.RE2.ic_mask]
 
-        diff = np.linalg.norm(coords1[self.cst_idx1] - coords2[self.cst_idx2], axis=1)
-        ovlp = (coords1[self.cst_idx1] + coords2[self.cst_idx2]) / 2
-        coords = np.concatenate([coords1[self.rl1mask], coords2[self.rl2mask], ovlp], axis=0)
-        r = np.linalg.norm(coords[self.aidx] - coords[self.bidx], axis=1)
-
-        # Faster to compute lj here
-        lj = self.irmin_ij / r
-        lj = lj * lj * lj
-        lj = lj * lj
-
-        # attractive forces are needed, otherwise this term will perpetually push atoms apart
-        internal_energy = self.ieps_ij * (lj * lj - 2 * lj)
-        score = (diff @ diff) * self.restraint_weight / len(diff) + internal_energy.sum()
-
-        return score
+        restraint = self._restraint_energy(coords1[self.cst_idx1], coords2[self.cst_idx2])
+        return restraint + self._lj_energy(self._combined_coords(coords1, coords2))
 
     def _min_one(self, i, ic1, ic2, callback=None):
         """
@@ -632,8 +731,8 @@ class dRotamerEnsemble(Ensemble):
 
         Returns
         -------
-        score: float
-            Energy score of the minimized rotamer.
+        dihedrals: numpy.ndarray
+            Minimized dihedrals of the rotamer, those of ``RE1`` then those of ``RE2``, in radians.
         """
 
         if callback is not None:
@@ -641,8 +740,7 @@ class dRotamerEnsemble(Ensemble):
                 callback = partial(callback, i=i)
 
 
-        d0 = np.concatenate([ic1.get_dihedral(1, self.RE1.dihedral_atoms),
-                             ic2.get_dihedral(1, self.RE2.dihedral_atoms)])
+        d0 = self._rotamer_dihedrals(ic1, ic2)
 
         lb = d0 - np.pi  # np.deg2rad(40)
         ub = d0 + np.pi  # np.deg2rad(40) #
@@ -650,44 +748,26 @@ class dRotamerEnsemble(Ensemble):
         xopt = opt.minimize(self._objective, x0=d0, args=(ic1, ic2),
                             bounds=bounds, method=self.min_method,
                             callback=callback)
+
+        # The last evaluation of the objective need not be at the optimum, e.g. for finite-difference gradients
+        ic1.set_dihedral(xopt.x[: len(self.RE1.dihedral_atoms)], 1, self.RE1.dihedral_atoms)
+        ic2.set_dihedral(xopt.x[-len(self.RE2.dihedral_atoms):], 1, self.RE2.dihedral_atoms)
         self.RE1._coords[i] = ic1.coords[self.RE1.H_mask]
         self.RE2._coords[i] = ic2.coords[self.RE2.H_mask]
-        tors = d0 - xopt.x
-        tors = np.arctan2(np.sin(tors), np.cos(tors))
-        tors = np.sqrt(tors @ tors)
+        return xopt.x
 
-        return xopt.fun + tors * self.torsion_weight
-
-    def trim_rotamers(self):
-        """Remove low probability rotamers from the ensemble. All rotamers accounting for the population less than
-        ``self.trim_tol`` will be removed."""
-
-        arg_sort_weights = np.argsort(self.weights)[::-1]
-        sorted_weights = self.weights[arg_sort_weights]
-        cumulative_weights = np.cumsum(sorted_weights)
-        cutoff = np.maximum(1, len(cumulative_weights[cumulative_weights < 1 - self.trim_tol]))
-        keep_idx = arg_sort_weights[:cutoff]
-        if hasattr(self, 'cap_MSDs'):
+    def _trim_rotamer_data(self, keep_idx):
+        # Replaces the base method: the conformations are those of the subunits
+        if self.cap_MSDs is not None:
             self.cap_MSDs = self.cap_MSDs[keep_idx]
-            self.rotamer_scores = self.rotamer_scores[keep_idx]
+        if self.torsion_deviations is not None:
+            self.torsion_deviations = self.torsion_deviations[keep_idx]
+        if self._ref_dihedrals is not None:
+            self._ref_dihedrals = self._ref_dihedrals[keep_idx]
 
-        if hasattr(self, 'rot_clash_energy'):
-            self.rot_clash_energy = self.rot_clash_energy[keep_idx]
+        # Trim the subunits first: trimming the weights updates the prior weights of the subunits
         self.RE1.trim_rotamers(keep_idx=keep_idx)
         self.RE2.trim_rotamers(keep_idx=keep_idx)
-
-    def evaluate(self):
-        """Place rotamer ensemble on protein site and recalculate rotamer weights."""
-        # Calculate external energies
-        energies = self.energy_func(self)
-        self.rot_clash_energy = energies
-        # Calculate total weights (combining internal and external)
-        self.weights, self.partition = scoring.reweight_rotamers(energies, self.temp, self.weights)
-        logging.info(f"Relative partition function: {self.partition:.3}")
-
-        # Remove low-weight rotamers from ensemble
-        if self._do_trim:
-            self.trim_rotamers()
 
     def __len__(self):
         """Return the length of the rotamer library (number of rotamers)"""

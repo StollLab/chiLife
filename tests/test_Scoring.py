@@ -109,3 +109,30 @@ def test_score_protein(prot):
     score = ff(prot)
 
     assert score[0] - 2349.39882639 < 1e-6
+
+
+def test_reweight_rotamers_matches_direct_sum():
+    rng = np.random.default_rng(0)
+    energies = rng.uniform(-5, 20, 50)
+    weights = rng.uniform(0.1, 1, 50)
+
+    p = weights * np.exp(-energies / (chilife.scoring.GAS_CONST * 298))
+    new_weights, partition = chilife.scoring.reweight_rotamers(energies, 298, weights)
+
+    np.testing.assert_allclose(new_weights, p / p.sum(), rtol=1e-12)
+    np.testing.assert_allclose(partition, p.sum() / weights.sum(), rtol=1e-12)
+
+    _, log_partition = chilife.scoring.reweight_rotamers(energies, 298, weights, log_partition=True)
+    np.testing.assert_allclose(log_partition, np.log(partition), rtol=1e-12)
+
+
+def test_reweight_rotamers_large_energies():
+    # Boltzmann factors of these energies underflow to 0 in a direct sum, which used to give NaN weights
+    energies = np.array([1000.0, 1001.0, 1002.0])
+    weights = np.ones(3) / 3
+    new_weights, log_partition = chilife.scoring.reweight_rotamers(energies, 298, weights, log_partition=True)
+
+    RT = chilife.scoring.GAS_CONST * 298
+    rel = np.exp(-(energies - energies.min()) / RT)
+    np.testing.assert_allclose(new_weights, rel / rel.sum(), rtol=1e-12)
+    np.testing.assert_allclose(log_partition, -energies.min() / RT + np.log(np.mean(rel)), rtol=1e-12)

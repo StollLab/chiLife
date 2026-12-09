@@ -1,5 +1,6 @@
 import os
 import hashlib
+import importlib
 import numpy as np
 import pytest
 import MDAnalysis as mda
@@ -33,9 +34,8 @@ def test_add_dlabel():
 
     spin_center_ans = np.array([[44.46482086, 25.11999893, 12.35381317],
                                 [44.35407639, 24.42422485, 11.61791611]])
-    Eans =np.array([-2.80119358, -2.33511906, -0.21797025, -6.21705528, -2.50485578,
-                    -7.42736075, 87.1990342 ,  0.93290375, -1.83151097, -1.18059185,
-                    -6.61134315, -6.70879944])
+    # Of the two rotamers left after trimming
+    Eans = np.array([-2.80119358, -6.61134315])
 
     np.testing.assert_almost_equal(dSL.spin_centers, spin_center_ans, decimal=5)
     np.testing.assert_almost_equal(dSL.atom_energies.sum(axis=1), Eans, decimal=3)
@@ -143,7 +143,7 @@ def test_single_chain_error():
 
 def test_restraint_weight():
     SL3 = xl.dSpinLabel("DHC", [28, 32], gb1, restraint_weight=5, rotlib='test_data/DHC')
-    ans = np.array([0.51175099, 0.48824901])
+    ans = np.array([0.55960746, 0.44039254])
 
     np.testing.assert_almost_equal(SL3.weights, ans, decimal=3)
     assert np.any(SL2.weights != SL3.weights)
@@ -158,8 +158,7 @@ def test_alternate_increment():
     ans = np.array([[25.50056398,  1.27502619,  3.3972164 ],
                     [24.45518418,  2.0136011 ,  3.74825233],
                     [24.57566352,  1.97824049,  3.73004511],
-                    [24.63698352,  1.94542836,  3.70611475],
-                    [24.52183104,  2.00650002,  3.74023405]])
+                    [24.63698352,  1.94542836,  3.70611475]])
     np.testing.assert_almost_equal(SL2.spin_centers, ans, decimal=4)
 
 
@@ -230,3 +229,197 @@ def test_dihedrals():
                     [-2.94511378,  2.18546192, -2.59115287, -1.2207707 , -2.05741481, -2.73392102]])
 
     np.testing.assert_almost_equal(SL2.dihedrals, ans)
+
+
+def test_partition():
+    assert isinstance(SL2.partition, float)
+    assert SL2.partition > 0
+    np.testing.assert_allclose(SL2.log_partition, np.log(SL2.partition))
+
+    # Evaluating again is relative to the same free-label weights. Use a new label so SL2 is not changed for other tests.
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False)
+    log_z = dSL.log_partition
+    dSL.evaluate()
+    np.testing.assert_allclose(dSL.log_partition, log_z, rtol=1e-12)
+
+    dSL = xl.dSpinLabel('DHC', (28, 32), gb1, minimize=False, eval_clash=False, rotlib='test_data/DHC')
+    assert dSL.partition is None
+
+
+def _minimized_weights(dSL, base_weights):
+    # Boltzmann factors of the internal energies
+    scores = dSL.rotamer_scores - dSL.rotamer_scores.min()
+    ans = base_weights * np.exp(-scores / (xl.scoring.GAS_CONST * dSL.temp))
+    return ans / ans.sum()
+
+
+def _no_energy_terms(ensemble):
+    return ensemble.internal_energy is None and ensemble.strain_energy is None and ensemble.external_energy is None
+
+
+@pytest.mark.parametrize('eval_clash', [True, False])
+def test_minimize_again_does_not_double_count(eval_clash):
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False, eval_clash=eval_clash)
+    lib_weights = dSL.RE1._weights.copy()
+    np.testing.assert_allclose(dSL.prior_weights, lib_weights, rtol=1e-12)
+    assert (dSL.external_energy is not None) == eval_clash
+
+    # Minimizing again replaces the internal energies and removes the external energies of the previous conformations
+    dSL.minimize()
+    assert dSL.internal_energy is not None
+    assert dSL.strain_energy is None and dSL.external_energy is None
+    assert dSL.partition is None
+    np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, lib_weights), rtol=1e-10)
+
+    dSL.minimize()
+    np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, lib_weights), rtol=1e-10)
+
+
+def test_minimize_again_measures_torsions_from_original():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False, eval_clash=False)
+    ref, tors, weights = dSL._ref_dihedrals.copy(), dSL.torsion_deviations.copy(), dSL.weights.copy()
+    assert np.all(tors > 0)
+
+    # The rotamers are already minimized, so minimizing again keeps the torsion penalty instead of resetting it
+    dSL.minimize()
+    np.testing.assert_array_equal(dSL._ref_dihedrals, ref)
+    np.testing.assert_allclose(dSL.torsion_deviations, tors, atol=1e-3)
+    np.testing.assert_allclose(dSL.weights, weights, atol=1e-3)
+
+
+def test_minimize_after_trim():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC')
+    assert len(dSL) < len(dSL.RE1._weights)
+
+    # The prior weights are trimmed along with the ensemble
+    prior_weights = dSL.prior_weights.copy()
+    assert len(prior_weights) == len(dSL)
+    dSL.minimize()
+    np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, prior_weights), rtol=1e-10)
+
+
+def test_subunits_carry_weights():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC')
+    for sub in (dSL.RE1, dSL.RE2):
+        assert len(sub) == len(dSL)
+        np.testing.assert_allclose(sub.weights, dSL.weights, rtol=1e-12)
+        assert _no_energy_terms(sub)
+
+
+def test_assigned_prior_weights_reset_energies():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False)
+    weights = np.random.default_rng(0).uniform(0.1, 1, len(dSL))
+    weights /= weights.sum()
+
+    # Assigned prior weights are the reference for the next minimization and evaluation, and carried by the subunits
+    dSL.prior_weights = weights
+    assert _no_energy_terms(dSL)
+    np.testing.assert_allclose(dSL.RE2.weights, weights, rtol=1e-12)
+    dSL.minimize()
+    np.testing.assert_allclose(dSL.weights, _minimized_weights(dSL, weights), rtol=1e-10)
+    np.testing.assert_allclose(dSL.RE1.weights, dSL.weights, rtol=1e-12)
+
+
+def test_rot_clash_energy():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False)
+    np.testing.assert_array_equal(dSL.rot_clash_energy, dSL.external_energy)
+    dSL.minimize()
+    assert not hasattr(dSL, 'rot_clash_energy')
+
+
+def test_evaluate_after_minimize_uses_minimized_weights():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False)
+    dSL.minimize()
+
+    # The minimized weights are those of the free label for the next evaluation
+    minimized_weights = dSL.weights.copy()
+    dSL.evaluate()
+    energies = dSL.energy_func(dSL)
+    RT = xl.scoring.GAS_CONST * dSL.temp
+    np.testing.assert_allclose(dSL.log_partition, np.log(np.sum(minimized_weights * np.exp(-energies / RT))),
+                               rtol=1e-10)
+
+
+def test_minimized_weights_are_boltzmann_factors():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False, eval_clash=False)
+    np.testing.assert_array_equal(dSL.rotamer_scores, dSL.internal_energy)
+    RT = xl.scoring.GAS_CONST * dSL.temp
+    weights = dSL.prior_weights * np.exp(-dSL.internal_energy / RT)
+    np.testing.assert_allclose(dSL.weights, weights / weights.sum(), rtol=1e-10)
+
+    # Weights and partition function follow the temperature
+    dSL.evaluate()
+    dSL.temp = 350
+    RT = xl.scoring.GAS_CONST * 350
+    free = dSL.prior_weights * np.exp(-dSL.internal_energy / RT)
+    site = free * np.exp(-dSL.external_energy / RT)
+    np.testing.assert_allclose(dSL.weights, site / site.sum(), rtol=1e-10)
+    np.testing.assert_allclose(dSL.log_partition, np.log(site.sum() / free.sum()), rtol=1e-10)
+
+
+def test_internal_energy_components(monkeypatch):
+    results = []
+    opt = importlib.import_module('chilife.dRotamerEnsemble').opt
+    minimize = opt.minimize
+
+    def recording_minimize(*args, **kwargs):
+        xopt = minimize(*args, **kwargs)
+        results.append(xopt)
+        return xopt
+
+    monkeypatch.setattr(opt, 'minimize', recording_minimize)
+    # Keep the backbone atoms where the minimization left them, so the energies can be recomputed from the coordinates
+    monkeypatch.setattr(xl.RotamerEnsemble, 'backbone_to_site', lambda self: None)
+
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False, eval_clash=False)
+    assert len(results) == len(dSL)
+
+    lj = dSL._lj_energy(dSL.coords)
+    restraint = dSL._restraint_energy(dSL.RE1.coords[:, dSL.cst_idx1], dSL.RE2.coords[:, dSL.cst_idx2])
+    penalty = dSL.torsion_weight * dSL.torsion_deviations
+    np.testing.assert_allclose(dSL.internal_energy, lj + restraint + penalty, rtol=1e-12)
+
+    # The objective is LJ + restraint; the torsion penalty is added afterwards
+    fun = np.array([xopt.fun for xopt in results])
+    np.testing.assert_allclose(dSL.internal_energy, fun + penalty, atol=1e-3)
+
+
+def test_coords_setter_clears_energy_terms():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False)
+    prior_weights = dSL.prior_weights.copy()
+    assert dSL.internal_energy is not None and dSL.external_energy is not None
+
+    dSL.coords = dSL.coords.copy()
+    assert _no_energy_terms(dSL)
+    assert dSL.cap_MSDs is None and dSL.torsion_deviations is None and dSL._ref_dihedrals is None
+    np.testing.assert_array_equal(dSL.prior_weights, prior_weights)
+    np.testing.assert_allclose(dSL.weights, prior_weights / prior_weights.sum(), rtol=1e-12)
+
+
+def test_trim_trims_minimization_data():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC', trim=False)
+    tors, cap_MSDs, internal = dSL.torsion_deviations.copy(), dSL.cap_MSDs.copy(), dSL.internal_energy.copy()
+    keep_idx = dSL._trim_keep_idx()
+    assert len(keep_idx) < len(dSL)
+
+    dSL.trim_rotamers()
+    np.testing.assert_array_equal(dSL.torsion_deviations, tors[keep_idx])
+    np.testing.assert_array_equal(dSL.cap_MSDs, cap_MSDs[keep_idx])
+    np.testing.assert_array_equal(dSL.internal_energy, internal[keep_idx])
+
+
+def test_minimize_after_trim_starts_new_free_label():
+    dSL = xl.dSpinLabel("DHC", [28, 28 + 4], gb1, rotlib='test_data/DHC')
+    assert len(dSL._trimmed_prior) > 0
+
+    # Minimizing again defines a new free label, of the current rotamers only
+    dSL.minimize()
+    assert len(dSL._trimmed_prior) == 0 and len(dSL._trimmed_site) == 0
+    assert dSL.log_partition is None
+
+    energies = dSL.energy_func(dSL)
+    RT = xl.scoring.GAS_CONST * dSL.temp
+    free = dSL.prior_weights * np.exp(-dSL.internal_energy / RT)
+    dSL.evaluate()
+    np.testing.assert_allclose(dSL.log_partition, np.log(np.sum(free * np.exp(-energies / RT)) / free.sum()),
+                               rtol=1e-10)

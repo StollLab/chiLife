@@ -232,3 +232,8 @@ def test_copy():
     LE.coords, _ = LE.sample(50, off_rotamer=True)
 
     assert LE.coords.shape != LE2.coords.shape
+
+
+def test_partition_none_without_protein():
+    LE = xl.LigandEnsemble.from_sdf("test_data/test_la_subject.sdf", use_H=False)
+    assert LE.partition is None

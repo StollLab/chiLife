@@ -93,6 +93,25 @@ class LigandEnsemble(Ensemble):
            Defaults to ``False``.
         use_H : bool
            Determines if hydrogen atoms are used or not. Defaults to ``True``.
+
+    Attributes
+    ----------
+    weights : numpy.ndarray
+        Population of each conformer, ``prior_weights * exp(-external_energy / RT)``, normalized to sum to 1.
+        Read-only; derived on each access.
+    prior_weights : numpy.ndarray
+        Weights of the conformers without energy terms: those of the conformer library, of the sampled conformers, or
+        as assigned.
+    external_energy : numpy.ndarray or None
+        Interactions of the conformers with the environment from ``energy_func``, in kcal/mol, set by
+        :meth:`evaluate`. Ligand ensembles have no internal or strain energy terms.
+    log_partition : float or None
+        Natural logarithm of the ratio of the partition function of the ligand at its site to that of the free ligand.
+        ``None`` if the external energies have not been evaluated, i.e. when there is no protein or
+        ``eval_clash=False``. See :py:attr:`Ensemble.log_partition`.
+    partition : float or None
+        The ratio of partition functions itself, ``exp(log_partition)``, or ``None`` if ``log_partition`` is
+        ``None``. Underflows to 0 when the interactions with the environment are extremely unfavorable.
     """
 
     def __init__(self, res, site=None, protein=None, chain=None, rotlib=None, **kwargs):
@@ -129,8 +148,10 @@ class LigandEnsemble(Ensemble):
             self.alignment_method = ligand_alignment_methods[self.alignment_method]
 
         lib = self.get_lib(rotlib)
+        # ``weights`` are derived from the prior weights, so they cannot be set through ``__dict__``
+        self.prior_weights = lib.pop("weights")
         self.__dict__.update(lib)
-        self._weights = self.weights / self.weights.sum()
+        self._weights = self.prior_weights / self.prior_weights.sum()
 
         if len(self.sigmas) != 0 and "dihedral_sigmas" not in kwargs:
             self.sigmas[self.sigmas == 0] = self.dihedral_sigmas
@@ -167,9 +188,7 @@ class LigandEnsemble(Ensemble):
         self.side_chain_idx = np.arange(len(self.atom_names))
 
         # Allocate variables for clash evaluations
-        self.atom_energies = None
         self.clash_ignore_idx = None
-        self.partition = 1
 
         # Assign a name to the label
         self.name = self.rotlib
@@ -440,14 +459,18 @@ class LigandEnsemble(Ensemble):
             Argument to toggle using the current ensemble as a library or using the underlying rotamer library. If
             ``no_lib=True`` chiLife will not use the underlying rotamer library.
         """
+        # The conformers are placed again, so energies with the environment are recomputed by protein_setup, if at all
+        self._clear_external()
+
         # Sample from library if requested
         if self._sample_size and len(self.dihedral_atoms) > 0:
             mask = self.sigmas.sum(axis=0) == 0
 
             # Draw samples
-            self._coords, self.weights, self.internal_coords = self.sample(
+            self._coords, prior_weights, self.internal_coords = self.sample(
                 self._sample_size, off_rotamer=~mask, return_dihedrals=True
             )
+            self.prior_weights = prior_weights
 
             dihedrals = np.asarray(
                 [
@@ -462,7 +485,7 @@ class LigandEnsemble(Ensemble):
             self._coords = self._lib_coords.copy()
             self._dihedrals = self._lib_dihedrals.copy()
             self.internal_coords = self._lib_IC
-            self.weights = self._weights.copy()
+            self.prior_weights = self._weights
 
         if self.protein is not None:
             self.protein_setup()
@@ -724,52 +747,6 @@ class LigandEnsemble(Ensemble):
         else:
             return coords, new_weights
 
-    def evaluate(self):
-        """Place rotamer ensemble on protein site and recalculate rotamer weights."""
-
-        # Calculate external energies
-        energies = self.energy_func(self)
-
-        # Calculate total weights (combining internal and external)
-        self.weights, self.partition = scoring.reweight_rotamers(
-            energies, self.temp, self.weights
-        )
-
-        # Remove low-weight rotamers from ensemble
-        if self._do_trim:
-            self.trim_rotamers()
-
-    def trim_rotamers(self, keep_idx: ArrayLike = None) -> None:
-        """
-        Remove rotamers with small weights from ensemble
-
-        Parameters
-        ----------
-        keep_idx : ArrayLike[int]
-            Indices of rotamers to keep. If None rotamers will be trimmed based off of ``self.trim_tol``
-        """
-        if keep_idx is None:
-            arg_sort_weights = np.argsort(self.weights)[::-1]
-            sorted_weights = self.weights[arg_sort_weights]
-            cumulative_weights = np.cumsum(sorted_weights)
-            cutoff = np.maximum(
-                1, len(cumulative_weights[cumulative_weights < 1 - self.trim_tol])
-            )
-            keep_idx = arg_sort_weights[:cutoff]
-
-        if len(self.weights) == len(self.internal_coords):
-            self.internal_coords = self.internal_coords.copy()
-            self.internal_coords.use_frames(keep_idx)
-
-        self._coords = self._coords[keep_idx]
-        self._dihedrals = self._dihedrals[keep_idx]
-        self.weights = self.weights[keep_idx]
-        if self.atom_energies is not None:
-            self.atom_energies = self.atom_energies[keep_idx]
-
-        # normalize weights
-        self.weights /= self.weights.sum()
-
     def to_rotlib(
         self,
         libname: str = None,
@@ -922,6 +899,9 @@ class LigandEnsemble(Ensemble):
 
         if self.alignment_method is None:
             return None
+
+        # The conformers move, so their energies with the environment no longer apply
+        self._clear_external()
 
         if target_pos is None:
             target_pos = self.protein.select_atoms(
@@ -1146,9 +1126,8 @@ class LigandEnsemble(Ensemble):
         if len(self.dihedral_atoms) == 1:
             self._dihedrals = self.dihedrals[:, None]
 
-        # Apply uniform weights
-        self.weights = np.ones(len(self._dihedrals))
-        self.weights /= self.weights.sum()
+        # New conformers with uniform prior weights and no energy terms
+        self.prior_weights = np.ones(len(self._dihedrals))
 
     @property
     def dihedrals(self):
@@ -1171,12 +1150,13 @@ class LigandEnsemble(Ensemble):
                 "will also set all weights to ."
             )
 
-            # Apply uniform weights
-            self.weights = np.ones(len(dihedrals))
-            self.weights /= self.weights.sum()
+            # New conformers with uniform prior weights and no energy terms
+            self.prior_weights = np.ones(len(dihedrals))
             idxs = [0 for _ in range(len(dihedrals))]
         else:
             idxs = np.arange(len(dihedrals))
+            # New conformations of the same conformers: the prior weights still apply, but no energy term does
+            self._start_new_description()
 
         self._dihedrals = dihedrals
         z_matrix = self.internal_coords.batch_set_dihedrals(

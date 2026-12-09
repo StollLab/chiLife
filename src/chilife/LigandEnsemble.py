@@ -97,17 +97,17 @@ class LigandEnsemble(Ensemble):
     Attributes
     ----------
     weights : numpy.ndarray
-        Population of each conformer, ``prior_weights * exp(-sum(energies) / RT)``, normalized to sum to 1. Read-only;
-        derived on each access.
+        Population of each conformer, ``prior_weights * exp(-external_energy / RT)``, normalized to sum to 1.
+        Read-only; derived on each access.
     prior_weights : numpy.ndarray
         Weights of the conformers without energy terms: those of the conformer library, of the sampled conformers, or
         as assigned.
-    energies : dict
-        Energy terms of the conformers, in kcal/mol: ``'clash'``, the interactions with the environment from
-        ``energy_func``, set by :meth:`evaluate`.
+    external_energy : numpy.ndarray or None
+        Interactions of the conformers with the environment from ``energy_func``, in kcal/mol, set by
+        :meth:`evaluate`. Ligand ensembles have no internal or strain energy terms.
     log_partition : float or None
-        Natural logarithm of the ratio of the partition function of the ligand at its site to that of the free ligand,
-        i.e. of the ``'clash'`` term. ``None`` if clashes have not been evaluated, i.e. when there is no protein or
+        Natural logarithm of the ratio of the partition function of the ligand at its site to that of the free ligand.
+        ``None`` if the external energies have not been evaluated, i.e. when there is no protein or
         ``eval_clash=False``. See :py:attr:`Ensemble.log_partition`.
     partition : float or None
         The ratio of partition functions itself, ``exp(log_partition)``, or ``None`` if ``log_partition`` is
@@ -462,7 +462,6 @@ class LigandEnsemble(Ensemble):
         """
         # The conformers are placed again, so energies with the environment are recomputed by protein_setup, if at all
         self._clear_external()
-        self.atom_energies = None
 
         # Sample from library if requested
         if self._sample_size and len(self.dihedral_atoms) > 0:
@@ -1152,7 +1151,6 @@ class LigandEnsemble(Ensemble):
 
         # New conformers with uniform prior weights and no energy terms
         self.prior_weights = np.ones(len(self._dihedrals))
-        self.atom_energies = None  # from the previous rotamers
 
     @property
     def dihedrals(self):
@@ -1177,12 +1175,11 @@ class LigandEnsemble(Ensemble):
 
             # New conformers with uniform prior weights and no energy terms
             self.prior_weights = np.ones(len(dihedrals))
-            self.atom_energies = None  # from the previous rotamers
             idxs = [0 for _ in range(len(dihedrals))]
         else:
             idxs = np.arange(len(dihedrals))
-            # Same conformers, so the prior weights still apply, but the energies with the environment change
-            self._clear_external()
+            # New conformations of the same conformers: the prior weights still apply, but no energy term does
+            self._start_new_description()
 
         self._dihedrals = dihedrals
         z_matrix = self.internal_coords.batch_set_dihedrals(

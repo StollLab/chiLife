@@ -24,7 +24,7 @@ from .pdb_utils import get_bb_candidates, get_backbone_atoms
 from .MolSys import MolSys, MolecularSystemBase
 from .MolSysIC import MolSysIC
 from .Topology import get_non_bonded_pairs
-from .base_classes import Ensemble, MIXED
+from .base_classes import Ensemble, _dihedral_deviation_norm
 
 default_energy_func = scoring.ljEnergyFunc()
 
@@ -46,8 +46,11 @@ class RotamerEnsemble(Ensemble):
     **kwargs : dict
         minimize: bool
             Switch to turn on/off minimization. During minimization each rotamer is optimized in dihedral space
-            with respect to both internal and external clashes, and deviation from the starting conformation in
-            dihedral space.
+            with respect to both internal and external clashes, and then weighted by its external energy and its
+            strain, the deformation by the environment. See :meth:`minimize`.
+        torsion_weight: float
+            Weight of the dihedral deviation from the relaxed free label in the strain energy of minimized
+            rotamers, in kcal/mol per radian. Defaults to 1.
         min_method: str
             Name of the minimization algorithm to use. All ``scipy.optimize.minimize`` algorithms are available
             and include: ‘Nelder-Mead’, ‘Powell’, ‘CG’, ‘BFGS’, ‘Newton-CG’, ‘L-BFGS-B’, ‘TNC’, ‘COBYLA’, ‘SLSQP’,
@@ -107,19 +110,25 @@ class RotamerEnsemble(Ensemble):
     Attributes
     ----------
     weights : numpy.ndarray
-        Population of each rotamer, ``prior_weights * exp(-sum(energies) / RT)``, normalized to sum to 1. Read-only;
-        derived on each access.
+        Population of each rotamer, ``prior_weights * exp(-(strain_energy + external_energy) / RT)``, normalized to
+        sum to 1. Read-only; derived on each access.
     prior_weights : numpy.ndarray
         Weights of the rotamers without energy terms: those of the rotamer library, of the sampled rotamers, or as
         assigned.
-    energies : dict
-        Energy terms of the rotamers, in kcal/mol: ``'clash'``, the interactions with the environment from
-        ``energy_func``, set by :meth:`evaluate`, and ``'minimization'``, set by :meth:`minimize`, which includes
-        interactions with the environment and replaces ``'clash'``.
+    external_energy : numpy.ndarray or None
+        Interactions of the rotamers with the environment from ``energy_func``, in kcal/mol, set by :meth:`evaluate`
+        and :meth:`minimize`.
+    strain_energy : numpy.ndarray or None
+        Deformation of the rotamers by the environment, relative to the rotamers relaxed without it, set by
+        :meth:`minimize`, in kcal/mol.
+    internal_energy : None
+        Monofunctional ensembles have no internal energy term: their prior weights describe the free label.
+    torsion_weight : float
+        Weight of the dihedral deviation in ``strain_energy``, in kcal/mol per radian. Defaults to 1.
     log_partition : float or None
-        Natural logarithm of the ratio of the partition function of the label at its site to that of the free label,
-        i.e. of the ``'clash'`` term. ``None`` if clashes have not been evaluated, i.e. when there is no protein,
-        ``eval_clash=False`` or ``minimize=True``. See :py:attr:`Ensemble.log_partition`.
+        Natural logarithm of the ratio of the partition function of the label at its site to that of the free label.
+        ``None`` if the external energies have not been evaluated, i.e. when there is no protein or
+        ``eval_clash=False`` and ``minimize=False``. See :py:attr:`Ensemble.log_partition`.
     partition : float or None
         The ratio of partition functions itself, ``exp(log_partition)``, or ``None`` if ``log_partition`` is
         ``None``. Underflows to 0 when the interactions with the environment are extremely unfavorable.
@@ -307,7 +316,8 @@ class RotamerEnsemble(Ensemble):
         chain : str
             Chain identifier of the residue to create a RotamerEnsemble for.
         energy : ArrayLike
-            Potential energy of the residue at each frame of the trajectory in kcal/mol
+            Potential energy of the residue at each frame of the trajectory in kcal/mol. Its Boltzmann factors at
+            ``temp`` become the ``prior_weights`` of the ensemble, so changing ``temp`` later does not rescale it.
         burn_in : int
              Number of frames to skip from the trajectory. Used to skip burn-in period when performing MCMC sampling.
         **kwargs : dict
@@ -433,7 +443,6 @@ class RotamerEnsemble(Ensemble):
     def update(self, no_lib=False):
         # The rotamers are placed again, so energies with the environment are recomputed by protein_setup, if at all
         self._clear_external()
-        self.atom_energies = None
 
         # Sample from library if requested
         if self._sample_size and len(self.dihedral_atoms) > 0:
@@ -887,18 +896,37 @@ class RotamerEnsemble(Ensemble):
 
     def minimize(self, callback=None):
         """
-        Minimize the energy of the rotamers in dihedral space and re-weight with respect to the new energies.
+        Minimize the energy of the rotamers in dihedral space and re-weight them with the strain and external energies
+        of the relaxed rotamers.
 
-        Sets the ``'minimization'`` energy term, replacing any earlier one and the ``'clash'`` term, so minimizing after
-        :meth:`evaluate` or a previous minimization does not count external energies twice. The minimization score
-        combines external and internal energies with a dihedral deviation penalty, so it gives no ratio of the
-        partition function at the site to that of the free label: ``log_partition`` is ``None`` while the term is
-        present. A later :meth:`evaluate` replaces the term with the ``'clash'`` energies of the minimized rotamers. If
-        rotamers were trimmed after the minimization, their external energies are unknown, and ``log_partition`` stays
-        ``None`` until ``prior_weights`` are assigned again.
+        Each rotamer is relaxed within 40 degrees of its dihedrals by minimizing ``energy_func`` plus the label's own
+        Lennard-Jones (LJ) energy. The weights then use two energy terms (see :py:class:`Ensemble`):
 
-        The term is ``score / sum(exp(-score))``, with the score relative to its minimum, which reproduces the
-        reweighting used by earlier versions; it is not a Boltzmann factor of the score.
+        * ``strain_energy``, the deformation of the rotamer by its environment. Its reference is the free label:
+          the same rotamer relaxed without the environment, i.e. by minimizing its own LJ energy alone from the same
+          start and within the same bounds. Relaxing alone usually lowers the LJ energy too, since the library
+          conformations are not at the minimum of this potential, and the prior weights describe the free label, so
+          only the difference counts. The strain is the sum of
+
+          - the change of the label's own LJ energy from the reference to the rotamer relaxed at the site, a
+            physical energy, which is not negative unless the two relaxations end in different local minima;
+          - ``torsion_weight * ||Δχ||``, where ``Δχ`` is the deviation of the dihedrals, in radians, from those of
+            the reference. A proxy for the torsional strain, which the LJ energy does not describe: linear in the
+            deviation and not a physical energy, but in kcal/mol, and it rescales with ``temp`` like the other terms.
+
+          For an isolated label, i.e. ``energy_func`` returning 0, both relaxations are the same, so the strain and
+          ``log_partition`` are 0. The reference is computed at the first minimization; minimizing again measures
+          the strain from the same reference, so it is never accumulated.
+        * ``external_energy``: ``energy_func`` of the relaxed rotamers, as set by :meth:`evaluate`.
+
+        Up to the LJ energy of the reference, which is constant for each rotamer, the weights use the energy that the
+        relaxation minimizes, plus the torsion penalty. The penalty is added after the relaxation, so it does not
+        shape the conformations. ``log_partition`` is only meaningful if ``energy_func`` returns the interaction with
+        the environment, i.e. 0 for an isolated label.
+
+        Minimization replaces any earlier strain and external energies, so minimizing after :meth:`evaluate` or a
+        previous minimization does not count any energy twice. Low-weight rotamers are then trimmed if the ensemble
+        was created with ``trim=True``.
 
         Parameters
         ----------
@@ -907,19 +935,72 @@ class RotamerEnsemble(Ensemble):
             `scipy documentation <https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize.html>`_
             for details.
         """
+        if self._ref_dihedrals is None:
+            # First minimization: the rotamers relaxed without the environment are the reference of the strain
+            reference = [self._relax_free(ic) for ic in self.internal_coords]
+            self._ref_dihedrals = np.rad2deg([dihedrals for dihedrals, _ in reference]).reshape(self._dihedrals.shape)
+            self._ref_lj = np.array([lj for _, lj in reference])
+        # _min_one stores the relaxed rotamers in place; the arrays may be shared, e.g. with a shallow copy
+        self._dihedrals = self._dihedrals.copy()
+        self._coords = self._coords.copy()
+
         dummy = self.copy()
+        for i, ic in enumerate(self.internal_coords):
+            self._min_one(i, ic, dummy, callback=callback)
 
-        scores = np.array([self._min_one(i, ic, dummy, callback=callback) for i, ic in enumerate(self.internal_coords)])
-        scores -= scores.min()
+        # The rotamers moved, so their earlier external energies no longer apply
+        self._clear_external()
+        lj_strain = self._lj_energy(self._coords) - self._ref_lj
+        tors = _dihedral_deviation_norm(np.deg2rad(self._dihedrals), np.deg2rad(self._ref_dihedrals))
+        self._set_energy('strain', lj_strain + self.torsion_weight * tors)
+        # External energies of the relaxed rotamers; trims if the ensemble was created with ``trim=True``
+        self.evaluate()
 
-        # The score includes external energies, so the term replaces the clash term
-        self._set_energy('minimization', scores / np.exp(-scores).sum(), MIXED)
-        if self._do_trim:
-            self.trim_rotamers()
+    def __setstate__(self, state):
+        # Ensembles pickled before torsion_weight was a keyword argument used an implicit weight of 1
+        state.setdefault('torsion_weight', 1)
+        super().__setstate__(state)
+
+    def _start_new_description(self):
+        super()._start_new_description()
+        # The reference of the strain belongs to the previous description
+        self._ref_dihedrals = None
+        self._ref_lj = None
+
+    def _relax(self, ic, objective, args=(), callback=None):
+        """Minimize ``objective`` over the dihedrals of one rotamer, within 40 degrees of their current values."""
+        d0 = ic.get_dihedral(1, self.dihedral_atoms)
+        bounds = np.c_[d0 - np.deg2rad(40), d0 + np.deg2rad(40)]
+        return opt.minimize(objective, x0=d0, args=(ic, *args), bounds=bounds, method=self.min_method,
+                            callback=callback)
+
+    def _relax_free(self, ic):
+        """Relax one rotamer without the environment, i.e. for its own LJ energy alone, and leave it unchanged.
+
+        Returns
+        -------
+        dihedrals : numpy.ndarray
+            Dihedrals of the relaxed rotamer, in radians.
+        lj : float
+            The label's own LJ energy of the relaxed rotamer, in kcal/mol.
+        """
+        d0 = ic.get_dihedral(1, self.dihedral_atoms)
+        xopt = self._relax(ic, self._free_objective)
+        ic.set_dihedral(d0, 1, self.dihedral_atoms)
+        return xopt.x, xopt.fun
+
+    def _conformation(self, ic, dihedrals):
+        """Set the dihedrals of one rotamer and return the coordinates of its atoms."""
+        ic.set_dihedral(dihedrals[: len(self.dihedral_atoms)], 1, self.dihedral_atoms)
+        return ic.to_cartesian()[self.ic_mask]
+
+    def _free_objective(self, dihedrals, ic):
+        """Objective function of the relaxation without the environment: the label's own LJ energy."""
+        return self._lj_energy(self._conformation(ic, dihedrals))
 
     def _objective(self, dihedrals, ic1, dummy):
         """
-        Objective function for the minimization procedure.
+        Objective function for the minimization procedure: ``energy_func`` plus the label's own Lennard-Jones energy.
 
         Parameters
         ----------
@@ -937,25 +1018,13 @@ class RotamerEnsemble(Ensemble):
             The "energy" score of the rotamer with the provided dihedrals.
         """
 
-        ic1.set_dihedral(dihedrals[: len(self.dihedral_atoms)], 1, self.dihedral_atoms)
-        coords = ic1.to_cartesian()[self.ic_mask]
-        dummy._coords = np.atleast_3d([coords[self.ic_mask]])
-        r = np.linalg.norm(coords[self.aidx] - coords[self.bidx], axis=1)
-
-        # Faster to compute lj here
-        lj = self.irmin_ij / r
-        lj = lj * lj *lj
-        lj = lj * lj
-
-        # attractive forces are needed, otherwise this term will perpetually push atoms apart
-        internal_energy = self.ieps_ij * (lj * lj - 2 * lj)
-        external_energy = self.energy_func(dummy)
-        energy = external_energy.sum() + internal_energy.sum()
-        return energy
+        coords = self._conformation(ic1, dihedrals)
+        dummy._coords = coords[None]
+        return self.energy_func(dummy).sum() + self._lj_energy(coords)
 
     def _min_one(self, i, ic, dummy, callback=None):
         """
-        Perform a single minimization on a member of the underlying rotamer library in dihedral space.
+        Relax a single rotamer in dihedral space and store its coordinates and dihedrals.
 
         Parameters
         ----------
@@ -965,31 +1034,17 @@ class RotamerEnsemble(Ensemble):
             Internal coordinate object of the rotamer to be minimized.
         dummy : chilife.RotamerEnsemble
             A dummy ensemble to perform manipulations on while minimizing.
-
-        Returns
-        -------
-        energy : float
-            The final minimized "energy" of the objective function plus a modifier based on the deviations from the
-            parent rotamer in the rotamer library.
         """
         if callback is not None:
             if 'i' in inspect.signature(callback).parameters:
                 callback = partial(callback, i=i)
 
-        d0 = ic.get_dihedral(1, self.dihedral_atoms)
+        xopt = self._relax(ic, self._objective, (dummy,), callback=callback)
 
-        lb = d0 - np.deg2rad(40)
-        ub = d0 + np.deg2rad(40)  #
-        bounds = np.c_[lb, ub]
-        xopt = opt.minimize(self._objective, x0=d0, args=(ic, dummy),
-                            bounds=bounds, method=self.min_method,
-                            callback=callback)
+        # The last evaluation of the objective need not be at the optimum, e.g. for finite-difference gradients
+        ic.set_dihedral(xopt.x, 1, self.dihedral_atoms)
         self._coords[i] = ic.coords[self.ic_mask]
-        tors = d0 - xopt.x
-        tors = np.arctan2(np.sin(tors), np.cos(tors))
-        tors = np.sqrt(tors @ tors)
-        energy = xopt.fun + tors
-        return energy
+        self._dihedrals[i] = np.rad2deg(xopt.x)
 
     def trim_rotamers(self, keep_idx: ArrayLike = None) -> None:
         """
@@ -1009,6 +1064,9 @@ class RotamerEnsemble(Ensemble):
 
         self._coords = self._coords[keep_idx]
         self._dihedrals = self._dihedrals[keep_idx]
+        if self._ref_dihedrals is not None:
+            self._ref_dihedrals = self._ref_dihedrals[keep_idx]
+            self._ref_lj = self._ref_lj[keep_idx]
         self._trim_weights(keep_idx)
         if self.atom_energies is not None:
             self.atom_energies = self.atom_energies[keep_idx]
@@ -1235,7 +1293,6 @@ class RotamerEnsemble(Ensemble):
 
         # New rotamers with uniform prior weights and no energy terms
         self.prior_weights = np.ones(len(self._dihedrals))
-        self.atom_energies = None  # from the previous rotamers
 
     @property
     def dihedrals(self):
@@ -1257,12 +1314,11 @@ class RotamerEnsemble(Ensemble):
 
             # New rotamers with uniform prior weights and no energy terms
             self.prior_weights = np.ones(len(dihedrals))
-            self.atom_energies = None  # from the previous rotamers
             idxs = [0 for _ in range(len(dihedrals))]
         else:
             idxs = np.arange(len(dihedrals))
-            # Same rotamers, so the prior weights still apply, but the energies with the environment change
-            self._clear_external()
+            # New conformations of the same rotamers: the prior weights still apply, but no energy term does
+            self._start_new_description()
 
         self._dihedrals = dihedrals
         z_matrix = self.internal_coords.batch_set_dihedrals(idxs, np.deg2rad(dihedrals), 1, self.dihedral_atoms)
@@ -1404,6 +1460,7 @@ def assign_defaults(kwargs):
         "energy_func": default_energy_func,
         "_minimize": kwargs.pop('minimize', False),
         "min_method": 'L-BFGS-B',
+        "torsion_weight": 1,
         "_do_trim": kwargs.pop('trim', True),
         "trim_tol": 0.005,
         "ignore_waters": True

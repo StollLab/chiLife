@@ -109,8 +109,8 @@ def test_minimize():
 
     r = np.linspace(15, 80, 256)
     P = chilife.distance_distribution(SL1, SL2, r)
-    assert np.max(P) - 0.20643375571027256 <= 1e-2
-    assert np.argmax(P) == 65
+    assert abs(np.max(P) - 0.2506982524886174) <= 1e-2
+    assert np.argmax(P) == 63
 
 
 def test_spin_center_array_dim():

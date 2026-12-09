@@ -621,34 +621,167 @@ def test_partition_buried_vs_exposed():
 
 def test_partition_none_without_clash_evaluation():
     assert chilife.SpinLabel('R1M').partition is None
+    assert chilife.SpinLabel('R1M', 28, ubq, eval_clash=False).partition is None
 
     SL = chilife.SpinLabel('R1M', 28, ubq)
     assert SL.partition is not None
 
-    # Minimization changes the weights without computing a partition function
+    # Moving the rotamers removes the external energies, but keeps the strain
     SL.minimize()
+    strain = SL.strain_energy.copy()
+    SL.to_site()
+    assert SL.external_energy is None
     assert SL.partition is None
+    np.testing.assert_array_equal(SL.strain_energy, strain)
 
 
 def _log_partition(weights, energies, temp):
     return np.log(np.sum(weights * np.exp(-energies / (chilife.scoring.GAS_CONST * temp))) / np.sum(weights))
 
 
-def test_minimize_starts_from_free_label():
-    # Minimizing an evaluated ensemble gives the same weights as minimizing one that was never evaluated
-    free = chilife.SpinLabel('R1M', 28, ubq, eval_clash=False, trim=False)
-    lib_weights = free.weights.copy()
-    free.minimize()
+def _torsion_deviations(dihedrals, ref_dihedrals):
+    deviations = np.deg2rad(dihedrals - ref_dihedrals)
+    deviations = np.arctan2(np.sin(deviations), np.cos(deviations))
+    return np.linalg.norm(deviations, axis=1)
 
+
+def _strain(SL):
+    # Change of the label's own LJ energy from the relaxed free label, plus the torsion penalty from its dihedrals
+    return (SL._lj_energy(SL._coords) - SL._ref_lj
+            + SL.torsion_weight * _torsion_deviations(SL.dihedrals, SL._ref_dihedrals))
+
+
+def _free_lj(SL, dihedrals):
+    # The label's own LJ energy of each rotamer at the given dihedrals, in degrees, on a copy of the ensemble
+    SL = SL.copy()
+    return np.array([SL._free_objective(np.deg2rad(d), ic) for d, ic in zip(dihedrals, SL.internal_coords)])
+
+
+class _IsolatedEnergyFunc(chilife.ljEnergyFunc):
+    # Prepares the label's own LJ parameters, but there is no interaction with the environment
+    def __call__(self, system, **kwargs):
+        return np.zeros(len(system._coords))
+
+
+@pytest.fixture(scope='module')
+def minimized_R1M():
+    # Minimized after clashes were evaluated; tests change copies only
     SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
+    lib_weights, lib_dihedrals = SL.prior_weights.copy(), SL.dihedrals.copy()
     SL.minimize()
-    assert SL.partition is None
-    np.testing.assert_allclose(SL.weights, free.weights, rtol=1e-6)
+    return SL, lib_weights, lib_dihedrals
 
-    # A later evaluation is relative to the library weights, with the energies of the minimized rotamers
+
+def test_minimize_starts_from_free_label(minimized_R1M):
+    SL, lib_weights, _ = minimized_R1M
+
+    # Minimizing an evaluated ensemble gives the same result as minimizing one that was never evaluated
+    free = chilife.SpinLabel('R1M', 28, ubq, eval_clash=False, trim=False)
+    assert free.partition is None
+    free.minimize()
+    np.testing.assert_allclose(SL.weights, free.weights, rtol=1e-6)
+    np.testing.assert_allclose(SL.log_partition, free.log_partition, rtol=1e-6)
+
+    # The free label is that of the library weights: strain and external energies apply at the site only
+    np.testing.assert_allclose(SL.log_partition,
+                               _log_partition(lib_weights, SL.strain_energy + SL.external_energy, SL.temp),
+                               rtol=1e-10)
+
+
+def test_minimize_energy_terms(minimized_R1M):
+    SL, lib_weights, lib_dihedrals = minimized_R1M
+    SL = SL.copy()
+
+    assert SL.internal_energy is None
+    np.testing.assert_allclose(SL.strain_energy, _strain(SL), rtol=1e-10)
+    # Not negative, unless the relaxations with and without the environment end in different local minima
+    assert np.mean(SL.strain_energy >= 0) > 0.95
+    np.testing.assert_allclose(SL.external_energy, SL.energy_func(SL), rtol=1e-10)
+    np.testing.assert_allclose(SL.total_energy, SL.strain_energy + SL.external_energy, rtol=1e-12)
+
+    weights = lib_weights * np.exp(-SL.total_energy / (chilife.scoring.GAS_CONST * SL.temp))
+    np.testing.assert_allclose(SL.weights, weights / weights.sum(), rtol=1e-10)
+    np.testing.assert_allclose(SL.log_partition, _log_partition(lib_weights, SL.total_energy, SL.temp), rtol=1e-10)
+
+    # Evaluating again replaces the external energies and keeps the strain
+    strain, log_z = SL.strain_energy.copy(), SL.log_partition
     SL.evaluate()
-    energies = SL.energy_func(SL)
-    np.testing.assert_allclose(SL.log_partition, _log_partition(lib_weights, energies, SL.temp), rtol=1e-10)
+    np.testing.assert_array_equal(SL.strain_energy, strain)
+    np.testing.assert_allclose(SL.log_partition, log_z, rtol=1e-12)
+
+
+def test_minimize_dihedrals_match_coords(minimized_R1M):
+    SL, _, lib_dihedrals = minimized_R1M
+    SL = SL.copy()
+
+    # The dihedrals are those of the relaxed rotamers
+    assert np.any(np.abs(SL.dihedrals - lib_dihedrals) > 1e-3)
+    ic_dihedrals = np.rad2deg([ic.get_dihedral(1, SL.dihedral_atoms) for ic in SL.internal_coords])
+    # Up to the precision of the stored internal coordinates
+    np.testing.assert_allclose(_torsion_deviations(SL.dihedrals, ic_dihedrals), 0, atol=1e-5)
+
+    # Assigning them again does not undo the minimization. It also moves the backbone atoms to the site, which
+    # minimization leaves where the internal coordinates place them.
+    coords = SL.coords[:, SL.side_chain_idx].copy()
+    SL.dihedrals = SL.dihedrals.copy()
+    np.testing.assert_allclose(SL.coords[:, SL.side_chain_idx], coords, atol=1e-3)
+
+
+def test_minimize_strain_reference_is_relaxed_free_label(minimized_R1M):
+    SL, _, lib_dihedrals = minimized_R1M
+
+    # The reference LJ energies are those of the reference dihedrals, and lower than those of the library
+    np.testing.assert_allclose(_free_lj(SL, SL._ref_dihedrals), SL._ref_lj, atol=1e-6)
+    assert np.all(SL._ref_lj <= _free_lj(SL, lib_dihedrals) + 1e-6)
+    assert np.mean(SL._ref_lj < _free_lj(SL, lib_dihedrals) - 0.1) > 0.5
+
+
+def test_minimize_isolated_label_has_no_strain():
+    # Without an environment, relaxing at the site is relaxing the free label
+    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False, energy_func=_IsolatedEnergyFunc())
+    SL.minimize()
+    np.testing.assert_allclose(SL.strain_energy, 0, atol=1e-3)
+    np.testing.assert_allclose(SL.log_partition, 0, atol=1e-4)
+
+
+def test_minimize_again_measures_strain_from_original(minimized_R1M):
+    SL, lib_weights, lib_dihedrals = minimized_R1M
+    ref_dihedrals, ref_lj = SL._ref_dihedrals.copy(), SL._ref_lj.copy()
+    SL = SL.copy()
+    SL.minimize()
+    np.testing.assert_array_equal(SL._ref_dihedrals, ref_dihedrals)
+    np.testing.assert_array_equal(SL._ref_lj, ref_lj)
+    np.testing.assert_allclose(SL.strain_energy, _strain(SL), rtol=1e-10)
+    np.testing.assert_allclose(SL.log_partition, _log_partition(lib_weights, SL.total_energy, SL.temp), rtol=1e-10)
+
+
+def test_minimize_with_trimming(minimized_R1M):
+    untrimmed = minimized_R1M[0]
+    SL = chilife.SpinLabel('R1M', 28, ubq, minimize=True)
+    assert len(SL) < len(untrimmed)
+
+    # Trimmed rotamers keep contributing, and the strain reference is trimmed with the ensemble
+    np.testing.assert_allclose(SL.log_partition, untrimmed.log_partition, rtol=1e-6)
+    assert len(SL._ref_lj) == len(SL)
+    np.testing.assert_allclose(SL.strain_energy, _strain(SL), rtol=1e-10)
+
+
+def test_dihedrals_setter_clears_all_terms(minimized_R1M):
+    SL = minimized_R1M[0].copy()
+    prior_weights = SL.prior_weights.copy()
+    SL.dihedrals = SL.dihedrals.copy()
+    assert SL.internal_energy is None and SL.strain_energy is None and SL.external_energy is None
+    assert SL._ref_dihedrals is None and SL._ref_lj is None
+    np.testing.assert_array_equal(SL.prior_weights, prior_weights)
+    np.testing.assert_allclose(SL.weights, prior_weights / prior_weights.sum(), rtol=1e-12)
+
+
+def test_temperature_rescales_all_terms(minimized_R1M):
+    SL = minimized_R1M[0].copy()
+    SL.temp = 350
+    weights = SL.prior_weights * np.exp(-SL.total_energy / (chilife.scoring.GAS_CONST * 350))
+    np.testing.assert_allclose(SL.weights, weights / weights.sum(), rtol=1e-10)
+    np.testing.assert_allclose(SL.log_partition, _log_partition(SL.prior_weights, SL.total_energy, 350), rtol=1e-10)
 
 
 def test_coords_setter_resets_free_label():
@@ -704,7 +837,7 @@ def test_moving_to_site_clears_external_energies():
 
     # Clash energies of the previous placement do not apply once the rotamers are moved
     SL.set_site(28)
-    assert 'clash' not in SL.energies
+    assert SL.external_energy is None
     assert SL.partition is None
     SL.evaluate()
     np.testing.assert_allclose(SL.log_partition, log_z, rtol=1e-4)
@@ -717,7 +850,7 @@ def test_assigned_prior_weights_become_free_label():
     # Prior weights assigned after an evaluation remove the energy terms and are the reference for the next evaluation
     weights = np.random.default_rng(0).uniform(0.1, 1, len(SL))
     SL.prior_weights = weights
-    assert SL.energies == {}
+    assert SL.internal_energy is None and SL.strain_energy is None and SL.external_energy is None
     assert SL.partition is None
     np.testing.assert_allclose(SL.weights, weights / weights.sum(), rtol=1e-12)
 
@@ -742,7 +875,7 @@ def test_assigning_weights_is_deprecated():
     with pytest.warns(DeprecationWarning, match='prior_weights'):
         SL.weights = weights
     np.testing.assert_array_equal(SL.prior_weights, weights)
-    assert SL.energies == {}
+    assert SL.internal_energy is None and SL.strain_energy is None and SL.external_energy is None
 
 
 def test_weights_are_read_only():
@@ -753,13 +886,19 @@ def test_weights_are_read_only():
         SL.weights /= 2
     with pytest.raises(ValueError, match='read-only'):
         SL.prior_weights[0] = 1
-    with pytest.raises(ValueError, match='read-only'):
-        SL.energies['clash'][0] = 1
+    SL._set_energy('internal', np.zeros(len(SL)))
+    SL._set_energy('strain', np.zeros(len(SL)))
+    for energy in (SL.internal_energy, SL.strain_energy, SL.external_energy, SL.total_energy):
+        with pytest.raises(ValueError, match='read-only'):
+            energy[0] = 1
+    for name in ('internal_energy', 'strain_energy', 'external_energy', 'total_energy'):
+        with pytest.raises(AttributeError):
+            setattr(SL, name, np.zeros(len(SL)))
 
 
 def test_weights_follow_temperature():
     SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
-    energies = SL.energies['clash']
+    energies = SL.external_energy
     SL.temp = 350
     expected, log_z = chilife.scoring.reweight_rotamers(energies, 350, SL.prior_weights, log_partition=True)
     np.testing.assert_allclose(SL.weights, expected, rtol=1e-10)
@@ -770,7 +909,7 @@ def test_infinite_energies_raise():
     SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
     weights = SL.weights.copy()
     with pytest.raises(ValueError, match='nonzero weight'):
-        SL._set_energy('clash', np.full(len(SL), np.inf), chilife.base_classes.EXTERNAL)
+        SL._set_energy('external', np.full(len(SL), np.inf))
     # The previous term is kept
     np.testing.assert_array_equal(SL.weights, weights)
 
@@ -780,7 +919,7 @@ def test_empty_ensemble():
     SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
     SL.prior_weights = np.ones(0)
     assert len(SL.weights) == 0
-    SL._set_energy('clash', np.ones(0), chilife.base_classes.EXTERNAL)
+    SL._set_energy('external', np.ones(0))
     assert len(SL.weights) == 0
     assert SL.log_partition is None
 
@@ -793,43 +932,27 @@ def test_shallow_copy_does_not_share_energies():
     import copy
 
     SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
-    log_z, weights, energies = SL.log_partition, SL.weights.copy(), SL.energies
+    log_z, weights, external = SL.log_partition, SL.weights.copy(), SL.external_energy.copy()
 
     SL2 = copy.copy(SL)
-    SL2._set_energy('minimization', np.linspace(0, 1, len(SL)), chilife.base_classes.MIXED)
+    SL2._set_energy('strain', np.linspace(0, 1, len(SL)))
+    SL2._set_energy('external', np.zeros(len(SL)))
+    SL2.trim_rotamers(keep_idx=np.arange(10))
 
-    assert SL.energies.keys() == energies.keys()
+    assert SL.strain_energy is None
+    np.testing.assert_array_equal(SL.external_energy, external)
     assert SL.log_partition == log_z
     np.testing.assert_array_equal(SL.weights, weights)
 
 
-def test_trim_under_mixed_term_leaves_partition_undefined():
-    SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
-    # A mixed term replaces the clash term
-    SL._set_energy('minimization', np.linspace(0, 10, len(SL)), chilife.base_classes.MIXED)
-    assert set(SL.energies) == {'minimization'}
-    SL.trim_rotamers(keep_idx=np.arange(10))
-
-    # The trimmed rotamers have no known external energy, so evaluating does not give a partition function
-    SL.evaluate()
-    assert 'clash' in SL.energies
-    assert SL.log_partition is None
-
-    # New prior weights start a new ensemble description
-    SL.prior_weights = np.ones(len(SL))
-    SL.evaluate()
-    energies = SL.energy_func(SL)
-    np.testing.assert_allclose(SL.log_partition, _log_partition(np.ones(len(SL)), energies, SL.temp), rtol=1e-10)
-
-
 def test_trim_keeps_prior_and_energies():
     SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
-    prior, energies, log_z = SL.prior_weights.copy(), SL.energies['clash'].copy(), SL.log_partition
+    prior, energies, log_z = SL.prior_weights.copy(), SL.external_energy.copy(), SL.log_partition
     keep_idx = np.argsort(SL.weights)[::-1][:5]
     SL.trim_rotamers(keep_idx=keep_idx)
 
     np.testing.assert_array_equal(SL.prior_weights, prior[keep_idx])
-    np.testing.assert_array_equal(SL.energies['clash'], energies[keep_idx])
+    np.testing.assert_array_equal(SL.external_energy, energies[keep_idx])
     expected, _ = chilife.scoring.reweight_rotamers(energies[keep_idx], SL.temp, prior[keep_idx])
     np.testing.assert_allclose(SL.weights, expected, rtol=1e-10)
 
@@ -841,7 +964,8 @@ def test_legacy_pickle_state():
     SL = chilife.SpinLabel('R1M', 28, ubq, trim=False)
 
     # State as pickled before the weights were derived from prior weights and energy terms
-    new_names = ('_prior_weights', '_energies', '_trimmed_prior', '_trimmed_internal', '_trimmed_external')
+    new_names = ('_prior_weights', '_energy_internal', '_energy_strain', '_energy_external', '_trimmed_prior',
+                 '_trimmed_internal', '_trimmed_site', '_ref_dihedrals', '_ref_lj', 'torsion_weight')
     state = {k: v for k, v in SL.__dict__.items() if k not in new_names}
     state['weights'] = SL.weights.copy()
     state['partition'] = 1
@@ -851,9 +975,12 @@ def test_legacy_pickle_state():
     # The stored weights become the prior weights; the energies they include cannot be separated anymore
     np.testing.assert_allclose(old.weights, SL.weights, rtol=1e-12)
     np.testing.assert_array_equal(old.prior_weights, SL.weights)
-    assert old.energies == {}
+    assert old.internal_energy is None and old.strain_energy is None and old.external_energy is None
     assert old.partition is None
     assert 'weights' not in old.__dict__ and 'partition' not in old.__dict__
+    # No strain reference yet, and the torsion weight that was implicit before
+    assert old._ref_dihedrals is None and old._ref_lj is None
+    assert old.torsion_weight == 1
 
 
 def test_pickle_round_trip():

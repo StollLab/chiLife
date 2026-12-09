@@ -188,7 +188,6 @@ class LigandEnsemble(Ensemble):
         self.side_chain_idx = np.arange(len(self.atom_names))
 
         # Allocate variables for clash evaluations
-        self.atom_energies = None
         self.clash_ignore_idx = None
 
         # Assign a name to the label
@@ -747,28 +746,6 @@ class LigandEnsemble(Ensemble):
             return coords, new_weights, ICs
         else:
             return coords, new_weights
-
-    def trim_rotamers(self, keep_idx: ArrayLike = None) -> None:
-        """
-        Remove rotamers with small weights from ensemble
-
-        Parameters
-        ----------
-        keep_idx : ArrayLike[int]
-            Indices of rotamers to keep. If None rotamers will be trimmed based off of ``self.trim_tol``
-        """
-        if keep_idx is None:
-            keep_idx = self._trim_keep_idx()
-
-        if len(self.prior_weights) == len(self.internal_coords):
-            self.internal_coords = self.internal_coords.copy()
-            self.internal_coords.use_frames(keep_idx)
-
-        self._coords = self._coords[keep_idx]
-        self._dihedrals = self._dihedrals[keep_idx]
-        self._trim_weights(keep_idx)
-        if self.atom_energies is not None:
-            self.atom_energies = self.atom_energies[keep_idx]
 
     def to_rotlib(
         self,

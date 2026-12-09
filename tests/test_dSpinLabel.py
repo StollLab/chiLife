@@ -34,9 +34,8 @@ def test_add_dlabel():
 
     spin_center_ans = np.array([[44.46482086, 25.11999893, 12.35381317],
                                 [44.35407639, 24.42422485, 11.61791611]])
-    Eans =np.array([-2.80119358, -2.33511906, -0.21797025, -6.21705528, -2.50485578,
-                    -7.42736075, 87.1990342 ,  0.93290375, -1.83151097, -1.18059185,
-                    -6.61134315, -6.70879944])
+    # Of the two rotamers left after trimming
+    Eans = np.array([-2.80119358, -6.61134315])
 
     np.testing.assert_almost_equal(dSL.spin_centers, spin_center_ans, decimal=5)
     np.testing.assert_almost_equal(dSL.atom_energies.sum(axis=1), Eans, decimal=3)

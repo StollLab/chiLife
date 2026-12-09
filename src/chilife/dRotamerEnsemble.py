@@ -756,11 +756,8 @@ class dRotamerEnsemble(Ensemble):
         self.RE2._coords[i] = ic2.coords[self.RE2.H_mask]
         return xopt.x
 
-    def trim_rotamers(self):
-        """Remove low probability rotamers from the ensemble. All rotamers accounting for the population less than
-        ``self.trim_tol`` will be removed."""
-
-        keep_idx = self._trim_keep_idx()
+    def _trim_rotamer_data(self, keep_idx):
+        # Replaces the base method: the conformations are those of the subunits
         if self.cap_MSDs is not None:
             self.cap_MSDs = self.cap_MSDs[keep_idx]
         if self.torsion_deviations is not None:
@@ -771,7 +768,6 @@ class dRotamerEnsemble(Ensemble):
         # Trim the subunits first: trimming the weights updates the prior weights of the subunits
         self.RE1.trim_rotamers(keep_idx=keep_idx)
         self.RE2.trim_rotamers(keep_idx=keep_idx)
-        self._trim_weights(keep_idx)
 
     def __len__(self):
         """Return the length of the rotamer library (number of rotamers)"""

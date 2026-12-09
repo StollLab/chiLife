@@ -1,6 +1,7 @@
 from abc import ABC
 import warnings
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.special import logsumexp
 
 from .globals import GAS_CONST
@@ -191,6 +192,33 @@ class Ensemble(ABC):
         if self._do_trim:
             self.trim_rotamers()
 
+    def trim_rotamers(self, keep_idx: ArrayLike = None) -> None:
+        """Remove rotamers with small weights from the ensemble.
+
+        Parameters
+        ----------
+        keep_idx : ArrayLike[int]
+            Indices of the rotamers to keep. If None, the most populated rotamers that together hold at least
+            ``1 - trim_tol`` of the population are kept.
+        """
+        if keep_idx is None:
+            keep_idx = self._trim_keep_idx()
+        self._trim_rotamer_data(keep_idx)
+        self._trim_weights(keep_idx)
+
+    def _trim_rotamer_data(self, keep_idx):
+        """Keep the conformations of the rotamers at ``keep_idx``; called by :meth:`trim_rotamers` before the weights
+        are trimmed.
+
+        Subclasses extend it to trim their own per-rotamer data, or replace it if they store their conformations
+        differently, e.g. in subunits."""
+        if len(self._prior_weights) == len(self.internal_coords):
+            self.internal_coords = self.internal_coords.copy()
+            self.internal_coords.use_frames(keep_idx)
+
+        self._coords = self._coords[keep_idx]
+        self._dihedrals = self._dihedrals[keep_idx]
+
     def _trim_keep_idx(self):
         """Indices of the most populated rotamers that together hold at least ``1 - trim_tol`` of the population."""
         weights = self.weights
@@ -279,7 +307,7 @@ class Ensemble(ABC):
         return (self.ieps_ij * (lj * lj - 2 * lj)).sum(axis=-1)
 
     def _trim_weights(self, keep_idx):
-        """Keep the prior weights and energy terms of the rotamers at ``keep_idx``.
+        """Keep the prior weights, energy terms and per-atom external energies of the rotamers at ``keep_idx``.
 
         The prior weights and energies of the removed rotamers are kept for ``log_partition``: their internal energy
         for the free label, and their strain and external energies for the site. Without an external term, their
@@ -301,6 +329,8 @@ class Ensemble(ABC):
             values = getattr(self, f'_energy_{term}')
             if values is not None:
                 setattr(self, f'_energy_{term}', values[keep_idx])
+        if self.atom_energies is not None:
+            self.atom_energies = self.atom_energies[keep_idx]
         self._weights_changed()
 
     def _weights_changed(self):
@@ -308,7 +338,7 @@ class Ensemble(ABC):
 
     def __str__(self):
         return (
-            f"Ligand ensemble with {np.size(self.weights)} members\n"
+            f"{type(self).__name__} with {np.size(self.weights)} members\n"
             + f"  Name: {self.name}\n"
             + f"  Ligand: {self.res}\n"
             + f"  Site: {self.site}\n"

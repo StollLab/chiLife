@@ -47,8 +47,8 @@ class RotamerEnsemble(Ensemble):
     **kwargs : dict
         minimize: bool
             Switch to turn on/off minimization. During minimization each rotamer is optimized in dihedral space
-            with respect to both internal and external clashes, and deviation from the starting conformation in
-            dihedral space.
+            with respect to both internal and external clashes. The deviation from the starting conformation in
+            dihedral space is not optimized but is added as a penalty to the energy used to re-weight the rotamer.
         min_method: str
             Name of the minimization algorithm to use. All ``scipy.optimize.minimize`` algorithms are available
             and include: ‘Nelder-Mead’, ‘Powell’, ‘CG’, ‘BFGS’, ‘Newton-CG’, ‘L-BFGS-B’, ‘TNC’, ‘COBYLA’, ‘SLSQP’,
@@ -861,6 +861,11 @@ class RotamerEnsemble(Ensemble):
         """
         Minimize the energy of the rotamers in dihedral space and re-weight with respect to the new energies.
 
+        The library weights are the populations of the free label and therefore already account for its internal
+        energy. Rotamers are re-weighted only by the energy they gain or lose relative to the free label, i.e. the same
+        rotamer minimized in the absence of the protein. In the absence of any interaction with the protein the library
+        weights are retained, apart from trimming.
+
         Parameters
         ----------
         callback : callable
@@ -868,17 +873,33 @@ class RotamerEnsemble(Ensemble):
             `scipy documentation <https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize.html>`_
             for details.
         """
+        free_scores = self._free_scores()
         dummy = self.copy()
 
         scores = np.array([self._min_one(i, ic, dummy, callback=callback) for i, ic in enumerate(self.internal_coords)])
+        scores -= free_scores
         scores -= scores.min()
 
-        self.weights *= np.exp(-scores / (GAS_CONST * self.temp) / np.exp(-scores).sum())
+        self.weights *= np.exp(-scores / (GAS_CONST * self.temp))
         self.weights /= self.weights.sum()
         if self._do_trim:
             self.trim_rotamers()
 
-    def _objective(self, dihedrals, ic1, dummy):
+    def _free_scores(self):
+        """
+        Minimized scores of the rotamers of the free label, i.e. in the absence of the protein. These are the reference
+        energies for re-weighting minimized rotamers.
+
+        Returns
+        -------
+        scores : np.ndarray
+            Score of each rotamer.
+        """
+        # Minimization alters the internal coordinates. Use a copy so that minimization on the protein starts from the
+        # same conformations.
+        return np.array([self._min_one(i, ic) for i, ic in enumerate(self.internal_coords.copy())])
+
+    def _objective(self, dihedrals, ic1, dummy=None):
         """
         Objective function for the minimization procedure.
 
@@ -890,7 +911,7 @@ class RotamerEnsemble(Ensemble):
             Internal coordinate objects
         dummy : chilife.RotamerEnsemble
             A dummy ensemble to use for applying dihedrals to and testing the score so that the parent rotamer ensemble
-            does not need to be modified.
+            does not need to be modified. If None, interactions with the protein are ignored.
 
         Returns
         -------
@@ -900,7 +921,6 @@ class RotamerEnsemble(Ensemble):
 
         ic1.set_dihedral(dihedrals[: len(self.dihedral_atoms)], 1, self.dihedral_atoms)
         coords = ic1.to_cartesian()[self.ic_mask]
-        dummy._coords = np.atleast_3d([coords[self.ic_mask]])
         r = np.linalg.norm(coords[self.aidx] - coords[self.bidx], axis=1)
 
         # Faster to compute lj here
@@ -910,11 +930,15 @@ class RotamerEnsemble(Ensemble):
 
         # attractive forces are needed, otherwise this term will perpetually push atoms apart
         internal_energy = self.ieps_ij * (lj * lj - 2 * lj)
-        external_energy = self.energy_func(dummy)
-        energy = external_energy.sum() + internal_energy.sum()
+        energy = internal_energy.sum()
+
+        if dummy is not None:
+            dummy._coords = np.atleast_3d([coords[self.ic_mask]])
+            energy += self.energy_func(dummy).sum()
+
         return energy
 
-    def _min_one(self, i, ic, dummy, callback=None):
+    def _min_one(self, i, ic, dummy=None, callback=None):
         """
         Perform a single minimization on a member of the underlying rotamer library in dihedral space.
 
@@ -925,7 +949,8 @@ class RotamerEnsemble(Ensemble):
         ic : chilife.MolSysIC
             Internal coordinate object of the rotamer to be minimized.
         dummy : chilife.RotamerEnsemble
-            A dummy ensemble to perform manipulations on while minimizing.
+            A dummy ensemble to perform manipulations on while minimizing. If None, the free label is minimized, i.e.
+            interactions with the protein are ignored and the coordinates of the ensemble are not updated.
 
         Returns
         -------
@@ -945,7 +970,8 @@ class RotamerEnsemble(Ensemble):
         xopt = opt.minimize(self._objective, x0=d0, args=(ic, dummy),
                             bounds=bounds, method=self.min_method,
                             callback=callback)
-        self._coords[i] = ic.coords[self.ic_mask]
+        if dummy is not None:
+            self._coords[i] = ic.coords[self.ic_mask]
         tors = d0 - xopt.x
         tors = np.arctan2(np.sin(tors), np.cos(tors))
         tors = np.sqrt(tors @ tors)

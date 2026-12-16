@@ -11,6 +11,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 import scipy.optimize as opt
 import MDAnalysis as mda
+from MDAnalysis.analysis.align import rotation_matrix
 
 import chilife.io as io
 import chilife.RotamerEnsemble as re
@@ -41,12 +42,13 @@ class dRotamerEnsemble(Ensemble):
                 Force constant (kcal/mol/A^2) for calculating energetic penalty of restraint satisfaction, i.e. the
                 alignment of the overlapping atoms of the two mono-functional subunits of the bifunctional label.
             torsion_weight: float
-                Force constant (kcal/mol/radian^2) for calculating energetic penalty of the deviation from rotamer
-                starting dihedral angles.
+                Weight (kcal/mol/radian) of the energetic penalty for deviating from the starting dihedral angles of the
+                rotamer. The penalty is proportional to the norm of the vector of dihedral angle changes.
             minimize: bool
                 Switch to turn on/off minimization. During minimization each rotamer is optimized in dihedral space
-                with respect to alignment of the "cap" atoms of the two mono-functional subunits, internal clashes
-                and deviation from the starting conformation in dihedral space.
+                with respect to alignment of the "cap" atoms of the two mono-functional subunits and internal clashes.
+                The deviation from the starting conformation in dihedral space is not optimized but is added as a
+                penalty to the score used to re-weight the rotamer.
             min_method: str
                 Name of the minimization algorithm to use. All ``scipy.optimize.minimize`` algorithms are available
                 and include: ‘Nelder-Mead’, ‘Powell’, ‘CG’, ‘BFGS’, ‘Newton-CG’, ‘L-BFGS-B’, ‘TNC’, ‘COBYLA’, ‘SLSQP’,
@@ -541,6 +543,12 @@ class dRotamerEnsemble(Ensemble):
         """
         Minimize rotamers in dihedral space in the current context. Performed by default unless the ``minimize=False``
         keyword argument is used during construction. Note that the minimization method is controlled by the
+        ``min_method`` keyword argument.
+
+        The library weights are the populations of the free label and therefore already account for its internal
+        energy. Rotamers are re-weighted only by the energy they gain or lose relative to the free label, i.e. the same
+        rotamer minimized with its backbones in the arrangement of the rotamer library. Interactions with the protein
+        are accounted for separately by :meth:`evaluate`.
 
         Parameters
         ----------
@@ -550,6 +558,7 @@ class dRotamerEnsemble(Ensemble):
             for details.
         """
 
+        free_scores = self._free_scores()
         scores = [self._min_one(i, ic1, ic2, callback=callback) for i, (ic1, ic2) in
                   enumerate(zip(self.RE1.internal_coords, self.RE2.internal_coords))]
 
@@ -570,12 +579,57 @@ class dRotamerEnsemble(Ensemble):
         self.RE1.backbone_to_site()
         self.RE2.backbone_to_site()
         self.score_base = scores.min()
+        self.rotamer_scores = scores.copy()
+        scores -= free_scores
         scores -= scores.min()
-        self.rotamer_scores = scores + self.score_base
-        self.weights *= np.exp(-scores / (scoring.GAS_CONST * self.temp) / np.exp(-scores).sum())
+        self.weights *= np.exp(-scores / (scoring.GAS_CONST * self.temp))
         self.weights /= self.weights.sum()
 
-    def _objective(self, dihedrals, ic1, ic2):
+    def _free_scores(self):
+        """
+        Minimized scores of the rotamers of the free label. These are the reference energies for re-weighting minimized
+        rotamers. The two subunits are positioned relative to each other as they are in the rotamer library, where the
+        cap is intact, rather than as required by the protein backbone.
+
+        Returns
+        -------
+        scores: np.ndarray
+            Score of each rotamer.
+        """
+        if len(self.cst_idx1) < 3:
+            warnings.warn(f'The subunits of {self.res} share fewer than 3 atoms. The geometry of the free label is not '
+                          f'uniquely defined and the weights of the minimized rotamers may be unreliable.')
+
+        # Minimization alters the internal coordinates. Use copies so that minimization on the protein starts from the
+        # same conformations.
+        ics = zip(self.RE1.internal_coords.copy(), self.RE2.internal_coords.copy())
+        return np.array([self._min_one(i, ic1, ic2, frame=self._free_frame(ic1, ic2))
+                         for i, (ic1, ic2) in enumerate(ics)])
+
+    def _free_frame(self, ic1, ic2):
+        """
+        Find the transformation that places the second subunit relative to the first as in the free label by
+        superimposing the atoms shared by the two subunits.
+
+        Parameters
+        ----------
+        ic1, ic2: chiLife.MolSysIC
+            Internal coordinates object for the two mono functional subunits of the bifunctional label.
+
+        Returns
+        -------
+        mx, ori: np.ndarray
+            Rotation matrix and translation vector such that ``coords2 @ mx + ori`` is in the frame of subunit 1.
+        """
+        cap1 = ic1.to_cartesian()[self.RE1.ic_mask][self.cst_idx1]
+        cap2 = ic2.to_cartesian()[self.RE2.ic_mask][self.cst_idx2]
+        cen1, cen2 = cap1.mean(axis=0), cap2.mean(axis=0)
+
+        # rotation_matrix is defined for column vectors, coordinates are row vectors
+        mx = rotation_matrix(cap2 - cen2, cap1 - cen1)[0].T
+        return mx, cen1 - cen2 @ mx
+
+    def _objective(self, dihedrals, ic1, ic2, frame=None):
         """
         Objective function to optimize for each rotamer in the ensemble.
 
@@ -586,6 +640,10 @@ class dRotamerEnsemble(Ensemble):
 
         ic1, ic2: chiLife.MolSysIC
             Internal coordinates object for the two mono functional subunits of the bifunctional label.
+
+        frame: Tuple[np.ndarray, np.ndarray]
+            Rotation matrix and translation vector to apply to the second subunit. If None, the subunits are left at
+            their respective sites on the protein.
 
         Returns
         -------
@@ -598,6 +656,9 @@ class dRotamerEnsemble(Ensemble):
 
         ic2.set_dihedral(dihedrals[-len(self.RE2.dihedral_atoms):], 1, self.RE2.dihedral_atoms)
         coords2 = ic2.to_cartesian()[self.RE2.ic_mask]
+        if frame is not None:
+            mx, ori = frame
+            coords2 = coords2 @ mx + ori
 
         diff = np.linalg.norm(coords1[self.cst_idx1] - coords2[self.cst_idx2], axis=1)
         ovlp = (coords1[self.cst_idx1] + coords2[self.cst_idx2]) / 2
@@ -615,9 +676,9 @@ class dRotamerEnsemble(Ensemble):
 
         return score
 
-    def _min_one(self, i, ic1, ic2, callback=None):
+    def _min_one(self, i, ic1, ic2, callback=None, frame=None):
         """
-        Helper function to use when dispatching minimization jobs or each rotamer.
+        Helper function to use when dispatching minimization jobs for each rotamer.
 
         Parameters
         ----------
@@ -629,11 +690,14 @@ class dRotamerEnsemble(Ensemble):
             A callable function to be passed as the ``scipy.optimize.minimize`` function. See the
             `scipy documentation <https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize.html>`_
             for details.
+        frame: Tuple[np.ndarray, np.ndarray]
+            Rotation matrix and translation vector to apply to the second subunit when minimizing the free label. If
+            given, the coordinates of the ensemble are not updated.
 
         Returns
         -------
         score: float
-            Energy score of the minimized rotamer.
+            Energy score of the minimized rotamer plus a penalty for the deviation from its starting dihedral angles.
         """
 
         if callback is not None:
@@ -647,11 +711,12 @@ class dRotamerEnsemble(Ensemble):
         lb = d0 - np.pi  # np.deg2rad(40)
         ub = d0 + np.pi  # np.deg2rad(40) #
         bounds = np.c_[lb, ub]
-        xopt = opt.minimize(self._objective, x0=d0, args=(ic1, ic2),
+        xopt = opt.minimize(self._objective, x0=d0, args=(ic1, ic2, frame),
                             bounds=bounds, method=self.min_method,
                             callback=callback)
-        self.RE1._coords[i] = ic1.coords[self.RE1.H_mask]
-        self.RE2._coords[i] = ic2.coords[self.RE2.H_mask]
+        if frame is None:
+            self.RE1._coords[i] = ic1.coords[self.RE1.H_mask]
+            self.RE2._coords[i] = ic2.coords[self.RE2.H_mask]
         tors = d0 - xopt.x
         tors = np.arctan2(np.sin(tors), np.cos(tors))
         tors = np.sqrt(tors @ tors)

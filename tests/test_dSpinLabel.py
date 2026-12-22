@@ -31,8 +31,8 @@ def test_add_dlabel():
 
     os.remove('___ip4_drotlib.zip')
 
-    spin_center_ans = np.array([[44.46482086, 25.11999893, 12.35381317],
-                                [44.35407639, 24.42422485, 11.61791611]])
+    spin_center_ans = np.array([[44.3540802 , 24.42422676, 11.61791706],
+                                [44.35534286, 24.43493271, 11.67200089]])
     Eans =np.array([-2.80119358, -2.33511906, -0.21797025, -6.21705528, -2.50485578,
                     -7.42736075, 87.1990342 ,  0.93290375, -1.83151097, -1.18059185,
                     -6.61134315, -6.70879944])
@@ -143,7 +143,7 @@ def test_single_chain_error():
 
 def test_restraint_weight():
     SL3 = xl.dSpinLabel("DHC", [28, 32], gb1, restraint_weight=5, rotlib='test_data/DHC')
-    ans = np.array([0.51175099, 0.48824901])
+    ans = np.array([0.66228138, 0.33771862])
 
     np.testing.assert_almost_equal(SL3.weights, ans, decimal=3)
     assert np.any(SL2.weights != SL3.weights)
@@ -155,11 +155,10 @@ def test_alternate_increment():
             xl.dSpinLabel("DHC", (15, 44), gb1, rotlib='test_data/DHC')
 
     SL2 = xl.dSpinLabel("DHC", (12, 37), gb1, rotlib='test_data/DHC')
-    ans = np.array([[25.50056398,  1.27502619,  3.3972164 ],
-                    [24.45518418,  2.0136011 ,  3.74825233],
-                    [24.57566352,  1.97824049,  3.73004511],
-                    [24.63698352,  1.94542836,  3.70611475],
-                    [24.52183104,  2.00650002,  3.74023405]])
+    ans = np.array([[24.63698856,  1.94542592,  3.70611339],
+                    [24.57566185,  1.97824143,  3.73004551],
+                    [24.52183157,  2.00649976,  3.74023397],
+                    [24.45518235,  2.01360178,  3.74825244]])
     np.testing.assert_almost_equal(SL2.spin_centers, ans, decimal=4)
 
 
@@ -230,3 +229,25 @@ def test_dihedrals():
                     [-2.94511378,  2.18546192, -2.59115287, -1.2207707 , -2.05741481, -2.73392102]])
 
     np.testing.assert_almost_equal(SL2.dihedrals, ans)
+
+
+def test_minimize_boltzmann_weights():
+    """Minimized rotamers are weighted by library weight * exp(-(score - free label score) / RT)."""
+    SL1 = xl.dRotamerEnsemble('DCN', (28, 32), gb1, minimize=False, eval_clash=False)
+    prior = SL1.weights.copy()
+    free_scores = SL1._free_scores()
+    SL1.minimize()
+
+    strain = SL1.rotamer_scores - free_scores
+    ans = prior * np.exp(-(strain - strain.min()) / (xl.GAS_CONST * SL1.temp))
+    np.testing.assert_allclose(SL1.weights, ans / ans.sum(), atol=1e-6)
+
+
+def test_free_frame_closes_cap():
+    """The free label is the intact library rotamer, so the atoms shared by the two subunits must coincide."""
+    SL1 = xl.dRotamerEnsemble('DCN', (28, 32), gb1, minimize=False, eval_clash=False)
+    for ic1, ic2 in zip(SL1.RE1.internal_coords, SL1.RE2.internal_coords):
+        mx, ori = SL1._free_frame(ic1, ic2)
+        cap1 = ic1.to_cartesian()[SL1.RE1.ic_mask][SL1.cst_idx1]
+        cap2 = ic2.to_cartesian()[SL1.RE2.ic_mask][SL1.cst_idx2] @ mx + ori
+        np.testing.assert_allclose(cap2, cap1, atol=1e-2)

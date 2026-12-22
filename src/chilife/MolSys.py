@@ -1506,7 +1506,7 @@ class MolSys(MolecularSystemBase):
             k = {idx: i for i, idx in enumerate(atomsel.ix)}
             bonds = np.array(
                 [[k[a1], k[a2]] for a1, a2 in bonds if a1 in k and a2 in k], dtype=int
-            )
+            ).reshape(-1, 2)
 
         if hasattr(U.trajectory, "coordinate_array"):
             trajectory = U.trajectory.coordinate_array[frames][:, atomsel.ix, :]

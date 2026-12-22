@@ -516,6 +516,13 @@ def test_from_atomsel(mda_prot, prot):
     assert len(new_prot.trajectory) == len(atomsel.universe.trajectory)
 
 
+def test_from_atomsel_without_internal_bonds(prot):
+    prot.add_bonds(np.array([[0, 1]]))
+    selection = MolSys.from_atomsel(prot.atoms[1:3])
+
+    assert selection.bonds.shape == (0, 2)
+
+
 def test_ResidueSelection_iter():
     prot = MolSys.from_pdb("test_data/1a2w.pdb")
     chain_B = prot.select_atoms("chain B")

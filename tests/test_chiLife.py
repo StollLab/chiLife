@@ -203,6 +203,23 @@ def test_repack():
     np.testing.assert_almost_equal(t2coords, t2ans, decimal=4)
 
 
+def test_repack_preserves_terminal_oxygen():
+    np.random.seed(100)
+    protein = mda.Universe("test_data/1omp.pdb", in_memory=True)
+    labels = [chilife.SpinLabel("R1M", site, protein) for site in (124, 333)]
+    terminal = "resid 370 and name OXT"
+    original = protein.select_atoms(terminal).positions
+
+    traj, _ = chilife.repack(
+        protein, *labels, repetitions=100, temp=298, off_rotamer=True, repack_radius=10
+    )
+
+    oxygen = traj.select_atoms(terminal)
+    assert len(oxygen) == 1
+    for _ in traj.universe.trajectory:
+        np.testing.assert_array_equal(oxygen.positions, original)
+
+
 def test_create_library():
     chilife.create_library(
         libname="___",

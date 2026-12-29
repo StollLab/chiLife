@@ -1769,9 +1769,13 @@ def repack(
             if not hasattr(SiteLibrary, "dummy_label"):
                 SiteLibrary.dummy_label = SiteLibrary.copy()
                 SiteLibrary.dummy_label._protein = protein
-                SiteLibrary.dummy_label.mask = np.isin(
-                    protein.ix, SiteLibrary.clash_ignore_idx
-                )
+                # Match library order and leave unmodeled atoms (e.g. OXT) in place.
+                indices = SiteLibrary.clash_ignore_idx
+                names = protein.atoms[indices].names
+                if not np.array_equal(names, SiteLibrary.atom_names):
+                    by_name = dict(zip(names, indices))
+                    indices = np.array([by_name[name] for name in SiteLibrary.atom_names])
+                SiteLibrary.dummy_label.mask = indices
                 SiteLibrary.dummy_label._coords = np.atleast_3d(
                     [protein.atoms[SiteLibrary.dummy_label.mask].positions]
                 )

@@ -555,3 +555,31 @@ def test_from_mda_alt_prot(res):
     assert mda_residue.resname != res
     RL = chilife.RotamerEnsemble.from_mda(mda_residue, use_H=True)
     assert RL.res == res
+
+
+def test_minimize_boltzmann_weights(monkeypatch):
+    """Minimized rotamers are weighted by library weight * exp(-(score - free label score) / RT)."""
+    SL1 = chilife.RotamerEnsemble('ARG', 28, ubq, eval_clash=False, trim=False)
+    prior = SL1.weights.copy()
+    scores = np.linspace(-3, 2, len(SL1))
+    free_scores = np.cos(np.arange(len(SL1)))
+
+    def min_one(i, ic, dummy=None, callback=None):
+        return free_scores[i] if dummy is None else scores[i]
+
+    monkeypatch.setattr(SL1, '_min_one', min_one)
+    SL1.minimize()
+
+    ans = prior * np.exp(-(scores - free_scores) / (chilife.GAS_CONST * SL1.temp))
+    np.testing.assert_allclose(SL1.weights, ans / ans.sum())
+
+
+@pytest.mark.parametrize('label', ['R1M', 'I1M'])
+def test_minimize_no_protein_interaction(label):
+    """The internal energy is part of the library weights and must not be counted again when minimizing."""
+    class NoProtein(chilife.ljEnergyFunc):
+        def __call__(self, system, internal=False, **kwargs):
+            return 0 * super().__call__(system, internal=internal, **kwargs)
+
+    SL1 = chilife.RotamerEnsemble(label, 28, ubq, minimize=True, trim=False, energy_func=NoProtein())
+    np.testing.assert_allclose(SL1.weights, SL1._weights, atol=1e-5)

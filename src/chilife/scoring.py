@@ -527,4 +527,4 @@ class ljEnergyFunc(EnergyFunc):
 KCAL2J = 4.184e3  # conversion factor form kcal to J (exact)
 BOLTZ_CONST = 1.380649e-23  # Boltzmann constant, J K^-1 (exact)
 AVOGADRO_CONST = 6.02214076e23  # Avogadro constant, mol^-1 (exact)
-GAS_CONST = BOLTZ_CONST*AVOGADRO_CONST/KCAL2J  # molar gas constant, kcal mol^1 K^-1
+GAS_CONST = BOLTZ_CONST*AVOGADRO_CONST/KCAL2J  # molar gas constant, kcal mol^-1 K^-1

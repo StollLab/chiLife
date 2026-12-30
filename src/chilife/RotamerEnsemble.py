@@ -873,31 +873,18 @@ class RotamerEnsemble(Ensemble):
             `scipy documentation <https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize.html>`_
             for details.
         """
-        free_scores = self._free_scores()
+        # Minimize a copy so both calculations start from the same conformations.
+        free_energies = np.array([self._min_one(i, ic) for i, ic in enumerate(self.internal_coords.copy())])
         dummy = self.copy()
+        site_energies = np.array([self._min_one(i, ic, dummy, callback=callback)
+                                  for i, ic in enumerate(self.internal_coords)])
+        delta_energy = site_energies - free_energies
+        delta_energy -= delta_energy.min()
 
-        scores = np.array([self._min_one(i, ic, dummy, callback=callback) for i, ic in enumerate(self.internal_coords)])
-        scores -= free_scores
-        scores -= scores.min()
-
-        self.weights *= np.exp(-scores / (GAS_CONST * self.temp))
+        self.weights *= np.exp(-delta_energy / (GAS_CONST * self.temp))
         self.weights /= self.weights.sum()
         if self._do_trim:
             self.trim_rotamers()
-
-    def _free_scores(self):
-        """
-        Minimized scores of the rotamers of the free label, i.e. in the absence of the protein. These are the reference
-        energies for re-weighting minimized rotamers.
-
-        Returns
-        -------
-        scores : np.ndarray
-            Score of each rotamer.
-        """
-        # Minimization alters the internal coordinates. Use a copy so that minimization on the protein starts from the
-        # same conformations.
-        return np.array([self._min_one(i, ic) for i, ic in enumerate(self.internal_coords.copy())])
 
     def _objective(self, dihedrals, ic1, dummy=None):
         """

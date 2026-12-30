@@ -11,13 +11,13 @@ import numpy as np
 from scipy.spatial import cKDTree
 import scipy.optimize as opt
 import MDAnalysis as mda
-from MDAnalysis.analysis.align import rotation_matrix
 
 import chilife.io as io
 import chilife.RotamerEnsemble as re
 import chilife.scoring as scoring
 
 from chilife.protein_utils import make_mda_uni
+from .alignment_methods import linear_alignment
 from .MolSysIC import MolSysIC
 from .Topology import get_non_bonded_pairs
 from .base_classes import Ensemble
@@ -558,11 +558,24 @@ class dRotamerEnsemble(Ensemble):
             for details.
         """
 
-        free_scores = self._free_scores()
-        scores = [self._min_one(i, ic1, ic2, callback=callback) for i, (ic1, ic2) in
+        if len(self.cst_idx1) < 3:
+            warnings.warn(f'The subunits of {self.res} share fewer than 3 atoms. The geometry of the free label is not '
+                          f'uniquely defined and the weights of the minimized rotamers may be unreliable.')
+
+        # Align the shared cap on copies so site minimization starts from the original coordinates.
+        free_energies = np.empty(len(self.RE1.internal_coords))
+        ics = zip(self.RE1.internal_coords.copy(), self.RE2.internal_coords.copy())
+        for i, (ic1, ic2) in enumerate(ics):
+            cap1 = ic1.to_cartesian()[self.RE1.ic_mask][self.cst_idx1]
+            cap2 = ic2.to_cartesian()[self.RE2.ic_mask][self.cst_idx2]
+            mx, origin = linear_alignment(cap2, cap1)
+            frame = mx, origin - cap2.mean(axis=0) @ mx
+            free_energies[i] = self._min_one(i, ic1, ic2, frame=frame)
+
+        site_energies = [self._min_one(i, ic1, ic2, callback=callback) for i, (ic1, ic2) in
                   enumerate(zip(self.RE1.internal_coords, self.RE2.internal_coords))]
 
-        scores = np.asarray(scores)
+        site_energies = np.asarray(site_energies)
         SSEs = np.linalg.norm(self.RE1.coords[:, self.cst_idx1] - self.RE2.coords[:, self.cst_idx2], axis=2).sum(axis=1)
         MSD = SSEs / len(self.csts)
         MSDmin = MSD.min()
@@ -578,56 +591,12 @@ class dRotamerEnsemble(Ensemble):
         self.cap_MSDs = MSD
         self.RE1.backbone_to_site()
         self.RE2.backbone_to_site()
-        self.score_base = scores.min()
-        self.rotamer_scores = scores.copy()
-        scores -= free_scores
-        scores -= scores.min()
-        self.weights *= np.exp(-scores / (scoring.GAS_CONST * self.temp))
+        self.score_base = site_energies.min()
+        self.rotamer_scores = site_energies.copy()
+        delta_energy = site_energies - free_energies
+        delta_energy -= delta_energy.min()
+        self.weights *= np.exp(-delta_energy / (scoring.GAS_CONST * self.temp))
         self.weights /= self.weights.sum()
-
-    def _free_scores(self):
-        """
-        Minimized scores of the rotamers of the free label. These are the reference energies for re-weighting minimized
-        rotamers. The two subunits are positioned relative to each other as they are in the rotamer library, where the
-        cap is intact, rather than as required by the protein backbone.
-
-        Returns
-        -------
-        scores: np.ndarray
-            Score of each rotamer.
-        """
-        if len(self.cst_idx1) < 3:
-            warnings.warn(f'The subunits of {self.res} share fewer than 3 atoms. The geometry of the free label is not '
-                          f'uniquely defined and the weights of the minimized rotamers may be unreliable.')
-
-        # Minimization alters the internal coordinates. Use copies so that minimization on the protein starts from the
-        # same conformations.
-        ics = zip(self.RE1.internal_coords.copy(), self.RE2.internal_coords.copy())
-        return np.array([self._min_one(i, ic1, ic2, frame=self._free_frame(ic1, ic2))
-                         for i, (ic1, ic2) in enumerate(ics)])
-
-    def _free_frame(self, ic1, ic2):
-        """
-        Find the transformation that places the second subunit relative to the first as in the free label by
-        superimposing the atoms shared by the two subunits.
-
-        Parameters
-        ----------
-        ic1, ic2: chiLife.MolSysIC
-            Internal coordinates object for the two mono functional subunits of the bifunctional label.
-
-        Returns
-        -------
-        mx, ori: np.ndarray
-            Rotation matrix and translation vector such that ``coords2 @ mx + ori`` is in the frame of subunit 1.
-        """
-        cap1 = ic1.to_cartesian()[self.RE1.ic_mask][self.cst_idx1]
-        cap2 = ic2.to_cartesian()[self.RE2.ic_mask][self.cst_idx2]
-        cen1, cen2 = cap1.mean(axis=0), cap2.mean(axis=0)
-
-        # rotation_matrix is defined for column vectors, coordinates are row vectors
-        mx = rotation_matrix(cap2 - cen2, cap1 - cen1)[0].T
-        return mx, cen1 - cen2 @ mx
 
     def _objective(self, dihedrals, ic1, ic2, frame=None):
         """

@@ -231,23 +231,28 @@ def test_dihedrals():
     np.testing.assert_almost_equal(SL2.dihedrals, ans)
 
 
-def test_minimize_boltzmann_weights():
+def test_minimize_boltzmann_weights(monkeypatch):
     """Minimized rotamers are weighted by library weight * exp(-(score - free label score) / RT)."""
     SL1 = xl.dRotamerEnsemble('DCN', (28, 32), gb1, minimize=False, eval_clash=False)
     prior = SL1.weights.copy()
-    free_scores = SL1._free_scores()
-    SL1.minimize()
+    free_energies = []
+    min_one = SL1._min_one
 
-    strain = SL1.rotamer_scores - free_scores
+    def check_free_label(i, ic1, ic2, callback=None, frame=None):
+        if frame is not None:
+            mx, ori = frame
+            cap1 = ic1.to_cartesian()[SL1.RE1.ic_mask][SL1.cst_idx1]
+            cap2 = ic2.to_cartesian()[SL1.RE2.ic_mask][SL1.cst_idx2] @ mx + ori
+            np.testing.assert_allclose(cap2, cap1, atol=1e-2)
+        energy = min_one(i, ic1, ic2, callback=callback, frame=frame)
+        if frame is not None:
+            free_energies.append(energy)
+        return energy
+
+    monkeypatch.setattr(SL1, '_min_one', check_free_label)
+    SL1.minimize()
+    assert len(free_energies) == len(prior)
+
+    strain = SL1.rotamer_scores - free_energies
     ans = prior * np.exp(-(strain - strain.min()) / (xl.GAS_CONST * SL1.temp))
     np.testing.assert_allclose(SL1.weights, ans / ans.sum(), atol=1e-6)
-
-
-def test_free_frame_closes_cap():
-    """The free label is the intact library rotamer, so the atoms shared by the two subunits must coincide."""
-    SL1 = xl.dRotamerEnsemble('DCN', (28, 32), gb1, minimize=False, eval_clash=False)
-    for ic1, ic2 in zip(SL1.RE1.internal_coords, SL1.RE2.internal_coords):
-        mx, ori = SL1._free_frame(ic1, ic2)
-        cap1 = ic1.to_cartesian()[SL1.RE1.ic_mask][SL1.cst_idx1]
-        cap2 = ic2.to_cartesian()[SL1.RE2.ic_mask][SL1.cst_idx2] @ mx + ori
-        np.testing.assert_allclose(cap2, cap1, atol=1e-2)
